@@ -390,6 +390,11 @@ export function ClientsPage({
                     <Table.Row id={row.id} className="cursor-pointer">
                       <Table.Cell>
                         <span className="block font-normal sm:whitespace-nowrap">{row.name}</span>
+                        {!row.primeira_mensalidade_referencia && (
+                          <span className="block text-xs text-muted">
+                            Data da primeira mensalidade pendente
+                          </span>
+                        )}
                         {/* No celular: plano e bairro embaixo do nome. */}
                         <span className="block text-xs text-muted">
                           <span className="sm:hidden">

@@ -26,7 +26,7 @@ import {
   type Plan,
   type PoolTech,
 } from "@/lib/visits/schema";
-import { PAYMENT_METHOD_LABELS } from "@/lib/finance/schema";
+import { PAYMENT_METHOD_LABELS, formatMonth } from "@/lib/finance/schema";
 import { todayISO } from "./filters";
 import { describeDbError } from "./leads-api";
 import { useDeleteClient, useSaveClient } from "./visits-api";
@@ -50,6 +50,7 @@ function toFormInput(client?: Client): ClientFormInput {
     forma_pagamento: client?.forma_pagamento ?? "",
     dia_vencimento: client?.dia_vencimento ?? undefined,
     mensalidade_desde: client?.mensalidade_desde?.slice(0, 7) ?? "",
+    primeira_mensalidade_em: client?.primeira_mensalidade_em ?? "",
   };
 }
 
@@ -163,7 +164,7 @@ function ClientForm({
   const {
     control,
     handleSubmit,
-    formState: { isDirty, isSubmitting },
+    formState: { dirtyFields, isDirty, isSubmitting },
   } = useForm<ClientFormInput, unknown, ClientFormValues>({
     resolver: zodResolver(clientFormSchema),
     defaultValues: toFormInput(client),
@@ -185,11 +186,19 @@ function ClientForm({
     setSubmitError(null);
     try {
       // Cliente novo entra na esteira em "venda fechada" (dá para mudar na aba Financeiro).
+      const { primeira_mensalidade_em, ...registration } = values;
+      const historicalDate = dirtyFields.primeira_mensalidade_em ? { primeira_mensalidade_em } : {};
+      const onlyHistoricalDate =
+        client && Object.keys(dirtyFields).every((field) => field === "primeira_mensalidade_em");
       const saved = await saveClient.mutateAsync({
         id: client?.id,
-        values: client
-          ? values
-          : { ...values, etapa_onboarding: "venda_fechada", venda_fechada_em: todayISO() },
+        values: onlyHistoricalDate
+          ? historicalDate
+          : {
+              ...registration,
+              ...historicalDate,
+              ...(!client && { etapa_onboarding: "venda_fechada", venda_fechada_em: todayISO() }),
+            },
       });
       onSaved?.(saved);
       onClose();
@@ -391,6 +400,37 @@ function ClientForm({
               </div>
             </section>
           )}
+
+          <Controller
+            control={control}
+            name="primeira_mensalidade_em"
+            render={({ field, fieldState }) => (
+              <TextField
+                fullWidth
+                type="date"
+                name={field.name}
+                value={field.value ?? ""}
+                onChange={field.onChange}
+                onBlur={field.onBlur}
+                isInvalid={!!fieldState.error}
+              >
+                <Label>Data da primeira mensalidade</Label>
+                <Input variant="secondary" />
+                {!field.value && (
+                  <p className="text-xs text-muted">
+                    {client?.primeira_mensalidade_referencia
+                      ? `Mês de referência no histórico: ${formatMonth(client.primeira_mensalidade_referencia)}`
+                      : "Data da primeira mensalidade pendente"}
+                  </p>
+                )}
+                <p className="text-xs text-muted">
+                  Informe o início da primeira mensalidade do histórico do cliente. Este campo
+                  atualiza o indicador de novos clientes.
+                </p>
+                <FieldError>{fieldState.error?.message}</FieldError>
+              </TextField>
+            )}
+          />
 
           {billingType === "parceria" && (
             <Controller

@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import type { PostgrestError } from "@supabase/supabase-js";
 import { toast } from "@heroui/react";
+import { addMonths, format, parseISO } from "date-fns";
 import { getSupabase } from "@/lib/supabase/client";
 import type { Client, OnboardingStage } from "@/lib/visits/schema";
 import type {
@@ -19,6 +20,8 @@ export const FINANCE_KEYS = {
   clientCharges: (clientId: string) => ["admin", "finance", "charges", clientId] as const,
   clientKits: (clientId: string) => ["admin", "finance", "kits", clientId] as const,
   pending: ["admin", "finance", "pending"] as const,
+  newClientCharges: (month: string, clientIds: string[]) =>
+    ["admin", "finance", "new-client-charges", month, clientIds] as const,
 };
 
 const STALE = 30_000;
@@ -53,6 +56,52 @@ const toCharge = (c: Charge): Charge => ({
   dias_atraso: Number(c.dias_atraso),
 });
 const toKit = (k: KitPurchase): KitPurchase => ({ ...k, valor_total: Number(k.valor_total) });
+
+export type NewClientCharge = Pick<
+  Charge,
+  "id" | "cliente_id" | "tipo" | "valor" | "vencimento" | "observacao" | "created_at"
+> & {
+  lead_sale_id: string | null;
+  kit_compras: Pick<KitPurchase, "id" | "valor_total" | "observacao"> | null;
+};
+
+export function useNewClientCharges(month: string, clientIds: string[]) {
+  return useQuery({
+    queryKey: FINANCE_KEYS.newClientCharges(month, clientIds),
+    staleTime: STALE,
+    queryFn: async ({ signal }) => {
+      const charges: NewClientCharge[] = [];
+      const supabase = getSupabase();
+      const pageSize = 500;
+      const firstDay = `${month}-01`;
+      const nextMonth = format(addMonths(parseISO(firstDay), 1), "yyyy-MM-dd");
+      for (let start = 0; start < clientIds.length; start += 50) {
+        const ids = clientIds.slice(start, start + 50);
+        const query = () =>
+          supabase
+            .from("cobrancas")
+            .select(
+              "id,cliente_id,tipo,valor,vencimento,observacao,created_at,lead_sale_id,kit_compras(id,valor_total,observacao)",
+            )
+            .in("cliente_id", ids)
+            .neq("status", "cancelado")
+            .or(
+              `tipo.in.(kit,produtos),and(tipo.eq.mensalidade,vencimento.gte.${firstDay},vencimento.lt.${nextMonth})`,
+            )
+            .order("id");
+        for (let offset = 0; ; offset += pageSize) {
+          const { data, error } = await query()
+            .range(offset, offset + pageSize - 1)
+            .abortSignal(signal);
+          if (error) throw error;
+          charges.push(...(data as unknown as NewClientCharge[]));
+          if (data.length < pageSize) break;
+        }
+      }
+      return charges;
+    },
+  });
+}
 
 // Lança as mensalidades recorrentes que faltam (de um cliente ou de todos).
 async function generateFees(clientId?: string) {

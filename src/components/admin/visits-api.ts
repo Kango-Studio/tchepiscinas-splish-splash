@@ -83,9 +83,19 @@ export function useClients() {
     queryKey: VISITS_KEYS.clients,
     staleTime: STALE,
     queryFn: async () => {
-      const { data, error } = await getSupabase().from("clients").select("*").order("name");
-      if (error) throw error;
-      return data as Client[];
+      const clients: Client[] = [];
+      const pageSize = 500;
+      for (let start = 0; ; start += pageSize) {
+        const { data, error } = await getSupabase()
+          .from("clients_primeira_mensalidade")
+          .select("*")
+          .order("name")
+          .order("id")
+          .range(start, start + pageSize - 1);
+        if (error) throw error;
+        clients.push(...(data as Client[]));
+        if (data.length < pageSize) return clients;
+      }
     },
   });
 }
@@ -280,7 +290,8 @@ export function useSaveClient() {
     }: {
       id?: string;
       // Cliente novo também grava a etapa inicial da esteira.
-      values: ClientFormValues & Partial<Pick<Client, "etapa_onboarding" | "venda_fechada_em">>;
+      values: Partial<ClientFormValues> &
+        Partial<Pick<Client, "etapa_onboarding" | "venda_fechada_em">>;
     }) => {
       const table = getSupabase().from("clients");
       const { data, error } = id
@@ -289,11 +300,12 @@ export function useSaveClient() {
       if (error) throw error;
       return assertAffected(data)[0] as Client;
     },
-    onSuccess: (client, { id }) => {
-      void qc.invalidateQueries({ queryKey: VISITS_KEYS.clients });
-      void qc.invalidateQueries({ queryKey: VISITS_KEYS.frequency });
-      // Cobranças recarregadas geram as mensalidades com a configuração nova.
-      void qc.invalidateQueries({ queryKey: ["admin", "finance"] });
+    onSuccess: async (client, { id, values }) => {
+      await qc.invalidateQueries({ queryKey: VISITS_KEYS.clients });
+      if (Object.keys(values).some((key) => key !== "primeira_mensalidade_em")) {
+        void qc.invalidateQueries({ queryKey: VISITS_KEYS.frequency });
+        void qc.invalidateQueries({ queryKey: ["admin", "finance"] });
+      }
       toast.success(id ? "Alterações salvas" : "Cliente cadastrado", { description: client.name });
     },
   });

@@ -46,6 +46,9 @@ import { PendingLabel } from "./ui";
 import { VisitPendingPanel } from "./VisitPendingPanel";
 import { useSales } from "./first-visit-api";
 import type { Charge } from "@/lib/finance/schema";
+import { Dialog, DialogTrigger } from "@/components/ui/dialog";
+import { NewClientsReport } from "./NewClientsReport";
+import { clientsStartingInMonth } from "@/lib/finance/new-clients";
 
 const stagger = (i: number) => ({ "--i": i }) as React.CSSProperties;
 
@@ -78,7 +81,17 @@ const COLOR_STYLES: Record<
 
 type Filter = "todas" | AlertColor;
 
-export function FinancePage() {
+export function FinancePage({
+  selectedMonth,
+  reportOpen,
+  onMonthChange,
+  onReportChange,
+}: {
+  selectedMonth?: string;
+  reportOpen: boolean;
+  onMonthChange: (month: string) => void;
+  onReportChange: (open: boolean, month: string) => void;
+}) {
   const data = useClientRows();
   const pending = usePendingFinance();
   const sales = useSales();
@@ -87,15 +100,17 @@ export function FinancePage() {
   const [linkTarget, setLinkTarget] = useState<LinkSentTarget>(null);
   const [refillTarget, setRefillTarget] = useState<RefillTarget>(null);
   const today = todayISO();
-  const month = today.slice(0, 7);
-  const monthLabel = format(new Date(`${today}T12:00:00`), "MMMM 'de' yyyy", { locale: ptBR });
+  const currentMonth = today.slice(0, 7);
+  const month = selectedMonth || currentMonth;
+  const monthLabel = format(new Date(`${month}-01T12:00:00`), "MMMM 'de' yyyy", { locale: ptBR });
+  const currentMonthLabel = format(new Date(`${today}T12:00:00`), "MMMM 'de' yyyy", {
+    locale: ptBR,
+  });
   const activeClients = data.rows.filter((client) => client.active).length;
-  const newClients = data.rows.filter(
-    (client) => format(new Date(client.created_at), "yyyy-MM") === month,
-  ).length;
+  const newClients = clientsStartingInMonth(data.rows, month);
   const kitsSold = pending.data?.kits.length ?? 0;
   const kitsSoldThisMonth = (pending.data?.kits ?? []).filter(
-    (kit) => kit.data_compra.slice(0, 7) === month,
+    (kit) => kit.data_compra.slice(0, 7) === currentMonth,
   );
   const kitSalesValueThisMonth = kitsSoldThisMonth.reduce(
     (total, kit) => total + kit.valor_total,
@@ -210,12 +225,7 @@ export function FinancePage() {
                   label: "Kits vendidos",
                   value: kitsSold,
                   subtitle: `Valor vendido em kits no mês: ${formatMoney(kitSalesValueThisMonth)}`,
-                  detail: `Quantidade total registrada · Valor de ${monthLabel}, incluindo parcelas futuras`,
-                },
-                {
-                  label: "Novos clientes do mês",
-                  value: newClients,
-                  detail: `Cadastrados em ${monthLabel}`,
+                  detail: `Quantidade total registrada · Valor de ${currentMonthLabel}, incluindo parcelas futuras`,
                 },
               ].map(({ label, value, subtitle, detail }) => (
                 <Card key={label} className="gap-1 border border-separator p-4 sm:p-5">
@@ -227,6 +237,42 @@ export function FinancePage() {
                   <p className="text-xs text-muted">{detail}</p>
                 </Card>
               ))}
+              <Dialog open={reportOpen} onOpenChange={(open) => onReportChange(open, month)}>
+                <Card className="relative gap-1 border border-separator p-4 transition-shadow hover:shadow-md focus-within:ring-2 focus-within:ring-pool-deep sm:p-5">
+                  <h2 className="text-sm font-medium text-muted">
+                    <DialogTrigger className="cursor-pointer text-left before:absolute before:inset-0 before:rounded-2xl">
+                      Novos clientes do mês
+                      <span className="sr-only"> — abrir relatório</span>
+                    </DialogTrigger>
+                  </h2>
+                  <p className="font-display text-3xl font-semibold text-pool-deep tabular-nums">
+                    {newClients.length.toLocaleString("pt-BR")}
+                  </p>
+                  <p className="text-xs text-muted">Primeira mensalidade em {monthLabel}</p>
+                  <p aria-hidden="true" className="text-sm font-medium text-pool-deep underline">
+                    Ver relatório
+                  </p>
+                  <label className="pointer-events-none relative mt-2 flex flex-wrap items-center gap-2 text-xs text-muted">
+                    Mês de referência
+                    <input
+                      type="month"
+                      className="pointer-events-auto rounded-md border border-separator bg-transparent px-2 py-1"
+                      value={month}
+                      onChange={(event) => onMonthChange(event.target.value)}
+                    />
+                  </label>
+                </Card>
+                {reportOpen && (
+                  <NewClientsReport
+                    key={month}
+                    month={month}
+                    monthLabel={monthLabel}
+                    clients={newClients}
+                    sales={sales}
+                    plans={data.plans}
+                  />
+                )}
+              </Dialog>
             </section>
 
             {/* Resumo */}

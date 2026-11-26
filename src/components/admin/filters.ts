@@ -31,6 +31,8 @@ export const NEXT_CONTACT_LABELS: Record<NextContactFilter, string> = {
 };
 
 export const todayISO = () => format(new Date(), "yyyy-MM-dd");
+export const parseReportMonth = (value: unknown) =>
+  typeof value === "string" && /^[1-9]\d{3}-(0[1-9]|1[0-2])$/.test(value) ? value : undefined;
 
 export function isOverdue(lead: Pick<Lead, "next_contact_date" | "stage">, today = todayISO()) {
   return (

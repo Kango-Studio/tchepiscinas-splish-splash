@@ -52,6 +52,8 @@ export type Client = {
   etapa_onboarding: OnboardingStage;
   // Primeiro mês (AAAA-MM-01) da mensalidade recorrente. Vazio = não gera.
   mensalidade_desde: string | null;
+  primeira_mensalidade_em: string | null;
+  primeira_mensalidade_referencia?: string | null;
   // Data de cada etapa da esteira (migration 20261112160000_financeiro_esteira.sql).
   venda_fechada_em: string | null;
   kit_pago_em: string | null;
@@ -246,6 +248,10 @@ export const clientFormSchema = z
         (v) => v === null || (Number.isInteger(v) && v >= 1 && v <= 31),
         "Use um dia de 1 a 31",
       ),
+    primeira_mensalidade_em: z
+      .union([z.string().date("Informe uma data válida"), z.literal("")])
+      .optional()
+      .transform((v) => (v === undefined ? undefined : v || null)),
     // Campo de mês ("AAAA-MM"); grava o dia 1.
     mensalidade_desde: z
       .string()

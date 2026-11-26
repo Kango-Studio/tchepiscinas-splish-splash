@@ -36,6 +36,7 @@ import {
 import { todayISO } from "./filters";
 import { describeDbError } from "./leads-api";
 import { useClientLateCases, useClientVisits } from "./visits-api";
+import { formatMonth } from "@/lib/finance/schema";
 import { STAGE_CHIP, STAGE_STATUS } from "@/lib/finance/onboarding";
 import { ClientDrawer } from "./ClientDrawer";
 import { ClientFinanceTab, FinanceDialogs, type FinanceDialog } from "./ClientFinanceTab";
@@ -65,12 +66,14 @@ export type ClientTab = (typeof CLIENT_TABS)[number];
 
 export function ClientDetailPage({
   clientId,
+  reportMonth,
   visitId,
   onVisitChange,
   tab = "geral",
   onTabChange,
 }: {
   clientId: string;
+  reportMonth?: string;
   // Visita aberta para editar, vinda da URL (?visita=<id>).
   visitId?: string;
   onVisitChange: (id: string | undefined) => void;
@@ -100,7 +103,16 @@ export function ClientDetailPage({
     [visits, today],
   );
 
-  const backLink = (
+  const backLink = reportMonth ? (
+    <Link
+      to="/admin/financeiro"
+      search={{ mes: reportMonth, relatorio: "novos-clientes" }}
+      className={buttonVariants({ variant: "ghost", size: "sm", className: "-ml-2 self-start" })}
+    >
+      <ArrowLeft className="size-4" />
+      Voltar ao relatório
+    </Link>
+  ) : (
     <Link
       to="/admin/clientes"
       className={buttonVariants({ variant: "ghost", size: "sm", className: "-ml-2 self-start" })}
@@ -321,6 +333,13 @@ export function ClientDetailPage({
                   </InfoRow>
                   <InfoRow label="Bairro">{client.neighborhood ?? "—"}</InfoRow>
                   <InfoRow label="Cadastrado em">{formatDate(client.created_at)}</InfoRow>
+                  <InfoRow label="Primeira mensalidade">
+                    {client.primeira_mensalidade_em
+                      ? formatDate(client.primeira_mensalidade_em)
+                      : client.primeira_mensalidade_referencia
+                        ? formatMonth(client.primeira_mensalidade_referencia)
+                        : "Data da primeira mensalidade pendente"}
+                  </InfoRow>
                 </dl>
                 {client.notes && (
                   <div className="rounded-xl bg-surface-secondary p-3 text-sm whitespace-pre-line">
