@@ -2,9 +2,11 @@ import type { Sale } from "@/components/admin/first-visit-api";
 import type { NewClientCharge } from "@/components/admin/finance-api";
 
 export function clientsStartingInMonth<
-  T extends { primeira_mensalidade_referencia?: string | null },
+  T extends { active: boolean; primeira_mensalidade_referencia?: string | null },
 >(clients: T[], month: string) {
-  return clients.filter((client) => client.primeira_mensalidade_referencia?.slice(0, 7) === month);
+  return clients.filter(
+    (client) => client.active && client.primeira_mensalidade_referencia?.slice(0, 7) === month,
+  );
 }
 
 export function contractPurchases(charges: NewClientCharge[], sale: Sale | undefined) {
