@@ -120,6 +120,7 @@ export function MonthlyPayments() {
   const visible = rows
     .filter(
       (row) =>
+        row.client.active &&
         searchKey(row.client.name).includes(searchKey(search.trim())) &&
         (!tech || (row.client.pool_tech_id ?? "none") === tech) &&
         (!status || row.status === status) &&
