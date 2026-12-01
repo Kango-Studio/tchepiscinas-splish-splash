@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Controller, useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import {
@@ -21,8 +21,15 @@ import {
 } from "@heroui/react";
 import { ArrowUpRightFromSquare, Check, CircleXmark, Pencil, Plus } from "@gravity-ui/icons";
 import { differenceInCalendarDays, parseISO } from "date-fns";
-import { ONBOARDING_STAGES, PAYMENT_METHODS, clientPrice, formatMoney } from "@/lib/visits/schema";
+import {
+  ONBOARDING_STAGES,
+  PAYMENT_METHODS,
+  clientPrice,
+  formatMoney,
+  type PaymentMethod,
+} from "@/lib/visits/schema";
 import { STAGE_DATE_FIELD, STAGE_LABELS, STAGE_STATUS, stageIndex } from "@/lib/finance/onboarding";
+import { financeDate } from "@/lib/finance/monthly-payments";
 import { OnboardingDialog } from "./finance-dialogs";
 import {
   CHARGE_STATUS_LABELS,
@@ -71,7 +78,7 @@ const stagger = (i: number) => ({ "--i": i }) as React.CSSProperties;
 export type FinanceDialog =
   | { kind: "payment" }
   | { kind: "kit" }
-  | { kind: "charge"; charge?: Charge; initialType?: ChargeType }
+  | { kind: "charge"; charge?: Charge; initialType?: ChargeType; periodDue?: string }
   | { kind: "pay"; charge: Charge }
   | { kind: "cancel"; charge: Charge }
   | { kind: "onboarding" }
@@ -559,6 +566,7 @@ function ChargeItem({
   const details = [
     c.data_envio_link && `link enviado em ${formatDate(c.data_envio_link)}`,
     c.data_pagamento && `pago em ${formatDate(c.data_pagamento)}`,
+    c.forma_pagamento_baixa && PAYMENT_METHOD_LABELS[c.forma_pagamento_baixa],
   ].filter(Boolean);
 
   return (
@@ -669,13 +677,18 @@ export function FinanceDialogs({
                 client={client}
                 charge={dialog.charge}
                 initialType={dialog.initialType}
+                periodDue={dialog.periodDue}
                 onClose={onClose}
               />
             )}
           </Modal.Dialog>
         </Modal.Container>
       </Modal.Backdrop>
-      <PayDialog charge={dialog?.kind === "pay" ? dialog.charge : null} onClose={onClose} />
+      <PayDialog
+        charge={dialog?.kind === "pay" ? dialog.charge : null}
+        method={client.forma_pagamento}
+        onClose={onClose}
+      />
       <CancelDialog charge={dialog?.kind === "cancel" ? dialog.charge : null} onClose={onClose} />
       <OnboardingDialog client={client} isOpen={dialog?.kind === "onboarding"} onClose={onClose} />
       {dialog?.kind === "payment-links" && (
@@ -903,9 +916,8 @@ function PaymentForm({ client, onClose }: { client: ClientRow; onClose: () => vo
                 <Input variant="secondary" />
                 {!fieldState.error && (
                   <p className="text-xs text-muted">
-                    A mensalidade é lançada sozinha todo mês, no dia de vencimento, enquanto o
-                    cliente estiver ativo. A do mês que vem já fica na lista para dar baixa. Mês
-                    passado lança as mensalidades desde lá. Vazio = não lança.
+                    A recorrência lança as mensalidades do mês atual e do próximo enquanto o cliente
+                    estiver ativo. Com o campo vazio, a recorrência fica desligada.
                   </p>
                 )}
                 <FieldError>{fieldState.error?.message}</FieldError>
@@ -915,8 +927,8 @@ function PaymentForm({ client, onClose }: { client: ClientRow; onClose: () => vo
           {startChanged && startMonth && startMonth < currentMonthInput && (
             <StatusAlert
               status="warning"
-              title={`Vai gerar as mensalidades desde ${formatMonth(`${startMonth}-01`)}`}
-              description="Os meses que já tiverem mensalidade lançada (inclusive cancelada) não são gerados de novo."
+              title={`Início da recorrência em ${formatMonth(`${startMonth}-01`)}`}
+              description="Lance competências anteriores em Controle de pagamentos usando o valor de cada período."
             />
           )}
           {submitError && (
@@ -1152,11 +1164,13 @@ function ChargeForm({
   client,
   charge,
   initialType,
+  periodDue,
   onClose,
 }: {
   client: ClientRow;
   charge?: Charge;
   initialType?: ChargeType;
+  periodDue?: string;
   onClose: () => void;
 }) {
   const saveCharge = useSaveCharge();
@@ -1186,8 +1200,8 @@ function ChargeForm({
         }
       : {
           tipo: initialType,
-          valor: initialType === "mensalidade" ? (price ?? undefined) : undefined,
-          vencimento: today,
+          valor: initialType === "mensalidade" && !periodDue ? (price ?? undefined) : undefined,
+          vencimento: periodDue ?? today,
           status: "pendente",
           link_pagamento: "",
           data_envio_link: "",
@@ -1200,6 +1214,13 @@ function ChargeForm({
   const isKit = charge?.tipo === "kit";
 
   const onSubmit = async (values: ChargeFormValues) => {
+    if (
+      periodDue &&
+      (values.tipo !== "mensalidade" || values.vencimento.slice(0, 7) !== periodDue.slice(0, 7))
+    ) {
+      setSubmitError("Selecione Mensalidade e informe um vencimento dentro da competência.");
+      return;
+    }
     setSubmitError(null);
     try {
       await saveCharge.mutateAsync({ clientId: client.id, id: charge?.id, values });
@@ -1218,6 +1239,11 @@ function ChargeForm({
         <p className="text-sm text-muted">{client.name}</p>
       </Modal.Header>
       <Modal.Body>
+        {periodDue && (
+          <p className="mb-3 text-sm text-muted">
+            Informe o valor que vigorava em {formatMonth(periodDue)}.
+          </p>
+        )}
         <form
           id="charge-form"
           onSubmit={handleSubmit(onSubmit)}
@@ -1225,10 +1251,12 @@ function ChargeForm({
           className="flex flex-col gap-4"
         >
           <div className="grid gap-4 sm:grid-cols-2">
-            {isKit ? (
+            {isKit || periodDue ? (
               <div className="flex flex-col gap-1">
                 <span className="text-sm font-medium">Tipo</span>
-                <p className="py-2 text-sm">{chargeTitle(charge)}</p>
+                <p className="py-2 text-sm">
+                  {isKit ? chargeTitle(charge) : CHARGE_TYPE_LABELS.mensalidade}
+                </p>
               </div>
             ) : (
               <Controller
@@ -1394,39 +1422,72 @@ function ChargeForm({
 
 // --- Marcar paga -------------------------------------------------------------
 
-export function PayDialog({ charge, onClose }: { charge: Charge | null; onClose: () => void }) {
+export function PayDialog({
+  charge,
+  method,
+  onClose,
+}: {
+  charge: Charge | null;
+  method?: PaymentMethod | null;
+  onClose: () => void;
+}) {
+  return charge ? (
+    <PayForm key={charge.id} charge={charge} method={method} onClose={onClose} />
+  ) : null;
+}
+
+function PayForm({
+  charge,
+  method,
+  onClose,
+}: {
+  charge: Charge;
+  method?: PaymentMethod | null;
+  onClose: () => void;
+}) {
   const update = useUpdateChargeStatus();
-  const today = todayISO();
+  const today = financeDate(new Date());
   const [date, setDate] = useState(today);
+  const [amount, setAmount] = useState(charge.valor.toFixed(2));
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod | "">(method ?? "");
   const [error, setError] = useState<string | null>(null);
+  const saving = useRef(false);
 
   const onConfirm = async () => {
-    if (!charge) return;
+    if (saving.current) return;
     if (!date || date > today) {
       setError("Informe uma data até hoje.");
       return;
     }
+    if (!amount || Number(amount) !== charge.valor) {
+      setError("Informe o valor integral deste lançamento.");
+      return;
+    }
+    if (!paymentMethod) {
+      setError("Selecione a forma de pagamento.");
+      return;
+    }
+    saving.current = true;
     setError(null);
     try {
       await update.mutateAsync({
         charge,
-        patch: { status: "pago", data_pagamento: date },
+        patch: { status: "pago", data_pagamento: date, forma_pagamento_baixa: paymentMethod },
         message: "Cobrança marcada como paga",
       });
       onClose();
     } catch (e) {
       setError(describeFinanceError(e));
+    } finally {
+      saving.current = false;
     }
   };
 
   return (
     <AlertDialog.Backdrop
-      isOpen={!!charge}
+      isOpen
       onOpenChange={(open) => {
-        if (open) return;
-        setDate(today);
-        setError(null);
-        onClose();
+        if (!open && !saving.current) onClose();
       }}
     >
       <AlertDialog.Container>
@@ -1443,12 +1504,38 @@ export function PayDialog({ charge, onClose }: { charge: Charge | null; onClose:
               </p>
             )}
             <DateInput label="Pago em" isRequired max={today} value={date} onChange={setDate} />
+            <label className="grid gap-1 text-sm">
+              Valor pago (R$)
+              <input
+                className="rounded-lg border border-separator p-2"
+                type="number"
+                min="0.01"
+                step="0.01"
+                value={amount}
+                onChange={(event) => setAmount(event.target.value)}
+              />
+            </label>
+            <label className="grid gap-1 text-sm">
+              Forma de pagamento
+              <select
+                className="rounded-lg border border-separator bg-surface p-2"
+                value={paymentMethod}
+                onChange={(event) => setPaymentMethod(event.target.value as PaymentMethod | "")}
+              >
+                <option value="">Selecione</option>
+                {PAYMENT_METHODS.map((value) => (
+                  <option key={value} value={value}>
+                    {PAYMENT_METHOD_LABELS[value]}
+                  </option>
+                ))}
+              </select>
+            </label>
             {error && (
               <StatusAlert status="danger" title="Não foi possível salvar" description={error} />
             )}
           </AlertDialog.Body>
           <AlertDialog.Footer>
-            <Button slot="close" variant="tertiary">
+            <Button slot="close" variant="tertiary" isDisabled={update.isPending}>
               Voltar
             </Button>
             <Button onPress={onConfirm} isPending={update.isPending}>

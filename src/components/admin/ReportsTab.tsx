@@ -32,6 +32,7 @@ import {
 import type { PoolTech, ReportSend } from "@/lib/visits/schema";
 import { todayISO } from "./filters";
 import { AttendanceReportsSection } from "./AttendanceReports";
+import { ClientDetailModal } from "./ClientDetailModal";
 import { describeDbError } from "./leads-api";
 import { useMarkReportSent, useReportSends, useUnmarkReportSent } from "./visits-api";
 import { daysLabel, useClientRows, type ClientRow } from "./visits-ui";
@@ -40,10 +41,19 @@ import { PendingLabel, formatDateTime } from "./ui";
 const ALL = "__all";
 
 export function ReportsTab() {
+  const [profile, setProfile] = useState<{ id: string; scrollTop: number }>();
+  const openClient = (id: string) => setProfile({ id, scrollTop: window.scrollY });
+  const closeClient = () => {
+    setProfile(undefined);
+    if (profile) {
+      requestAnimationFrame(() => window.scrollTo({ top: profile.scrollTop, behavior: "instant" }));
+    }
+  };
   return (
     <div className="flex flex-col gap-5">
-      <PendingReportsSection />
-      <AttendanceReportsSection />
+      <PendingReportsSection onOpenClient={openClient} />
+      <AttendanceReportsSection onOpenClient={openClient} />
+      {profile && <ClientDetailModal clientId={profile.id} onClose={closeClient} />}
     </div>
   );
 }
@@ -52,7 +62,7 @@ export function ReportsTab() {
 // Visitas pendentes (semanal, para os piscineiros)
 // ---------------------------------------------------------------------------
 
-function PendingReportsSection() {
+function PendingReportsSection({ onOpenClient }: { onOpenClient: (id: string) => void }) {
   const data = useClientRows();
   const today = todayISO();
   const week = reportWeek(today);
@@ -151,6 +161,7 @@ function PendingReportsSection() {
                 week={week}
                 sent={(sendsQuery.data ?? []).find((s) => s.pool_tech_id === techId)}
                 sendsLoading={sendsQuery.isPending}
+                onOpenClient={onOpenClient}
               />
             );
           })}
@@ -168,6 +179,7 @@ function PendingReportItem({
   week,
   sent,
   sendsLoading,
+  onOpenClient,
 }: {
   index: number;
   tech: PoolTech;
@@ -176,6 +188,7 @@ function PendingReportItem({
   week: { start: string; end: string };
   sent?: ReportSend;
   sendsLoading: boolean;
+  onOpenClient: (id: string) => void;
 }) {
   const captureRef = useRef<HTMLDivElement>(null);
   const [file, setFile] = useState<File | null>(null);
@@ -186,7 +199,9 @@ function PendingReportItem({
 
   // A imagem é gerada já ao montar (e ao mudar a lista), para o "Compartilhar"
   // abrir na hora: o navegador exige que ele rode direto no clique.
-  const contentKey = rows.map((r) => `${r.id}:${r.frequency!.days_without_visit}`).join("|");
+  const contentKey = rows
+    .map((r) => `${r.id}:${r.name}:${r.frequency!.days_without_visit}`)
+    .join("|");
   useEffect(() => {
     let cancelled = false;
     let url: string | null = null;
@@ -266,6 +281,25 @@ function PendingReportItem({
           </div>
         )}
       </div>
+
+      {rows.length > 0 && (
+        <details className="text-sm">
+          <summary className="cursor-pointer">Cadastros dos clientes</summary>
+          <ul className="mt-2 space-y-1">
+            {rows.map((client) => (
+              <li key={client.id}>
+                <button
+                  type="button"
+                  className="text-accent underline"
+                  onClick={() => onOpenClient(client.id)}
+                >
+                  {client.name}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
 
       <div className="grid grid-cols-2 gap-2">
         <Button

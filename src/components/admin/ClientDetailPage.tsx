@@ -71,6 +71,7 @@ export function ClientDetailPage({
   onVisitChange,
   tab = "geral",
   onTabChange,
+  onClose,
 }: {
   clientId: string;
   reportMonth?: string;
@@ -80,6 +81,7 @@ export function ClientDetailPage({
   // Aba aberta, vinda da URL (?aba=financeiro).
   tab?: ClientTab;
   onTabChange: (tab: ClientTab) => void;
+  onClose?: () => void;
 }) {
   const navigate = useNavigate();
   const data = useClientRows();
@@ -103,7 +105,7 @@ export function ClientDetailPage({
     [visits, today],
   );
 
-  const backLink = reportMonth ? (
+  const backLink = onClose ? null : reportMonth ? (
     <Link
       to="/admin/financeiro"
       search={{ mes: reportMonth, relatorio: "novos-clientes" }}
@@ -527,7 +529,7 @@ export function ClientDetailPage({
         techs={data.techs}
         hasVisits={visits.length > 0 || !visitsQuery.isSuccess}
         onClose={() => setEditing(false)}
-        onDeleted={() => navigate({ to: "/admin/clientes" })}
+        onDeleted={() => (onClose ? onClose() : navigate({ to: "/admin/clientes" }))}
       />
 
       <VisitModal

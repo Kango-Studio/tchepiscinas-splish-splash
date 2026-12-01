@@ -12,11 +12,13 @@ import type {
   PaymentFormValues,
 } from "@/lib/finance/schema";
 import type { StageDateField } from "@/lib/finance/onboarding";
+import type { SendRecord } from "@/lib/finance/monthly-payments";
 import { describeDbError } from "./leads-api";
 import { VISITS_KEYS } from "./visits-api";
 
 export const FINANCE_KEYS = {
   all: ["admin", "finance"] as const,
+  monthly: ["admin", "finance", "monthly-payments"] as const,
   clientCharges: (clientId: string) => ["admin", "finance", "charges", clientId] as const,
   clientKits: (clientId: string) => ["admin", "finance", "kits", clientId] as const,
   pending: ["admin", "finance", "pending"] as const,
@@ -42,6 +44,8 @@ function refresh(qc: QueryClient) {
 // Mensagens específicas das travas do financeiro; o resto usa a padrão.
 export function describeFinanceError(error: unknown): string {
   const e = error as Partial<PostgrestError> | undefined;
+  if (error instanceof Error || e?.code === "P0001")
+    return e?.message ?? "Não foi possível salvar.";
   if (e?.code === "23505") {
     if (e.message?.includes("mensalidade"))
       return "Já existe uma mensalidade deste cliente com esse vencimento.";
@@ -56,6 +60,59 @@ const toCharge = (c: Charge): Charge => ({
   dias_atraso: Number(c.dias_atraso),
 });
 const toKit = (k: KitPurchase): KitPurchase => ({ ...k, valor_total: Number(k.valor_total) });
+
+export function useMonthlyPayments(month: string) {
+  return useQuery({
+    queryKey: [...FINANCE_KEYS.monthly, month],
+    staleTime: STALE,
+    queryFn: async ({ signal }) => {
+      const supabase = getSupabase();
+      const first = `${month}-01`;
+      const end = format(addMonths(parseISO(first), 1), "yyyy-MM-dd");
+      const pageSize = 500;
+      const read = async <T>(table: "cobrancas_situacao" | "mensalidade_historico_envios") => {
+        const rows: T[] = [];
+        for (let offset = 0; ; offset += pageSize) {
+          let query = supabase
+            .from(table)
+            .select("*")
+            .gte("vencimento", first)
+            .lt("vencimento", end);
+          if (table === "cobrancas_situacao") query = query.eq("tipo", "mensalidade");
+          const { data, error } = await query
+            .order("id")
+            .range(offset, offset + pageSize - 1)
+            .abortSignal(signal);
+          if (error) throw error;
+          rows.push(...(data as T[]));
+          if (data.length < pageSize) return rows;
+        }
+      };
+      const [charges, sends] = await Promise.all([
+        read<Charge>("cobrancas_situacao"),
+        read<SendRecord>("mensalidade_historico_envios"),
+      ]);
+      return { charges: charges.map(toCharge), sends };
+    },
+  });
+}
+
+export function useRegisterMonthlySend() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ chargeId, operationId }: { chargeId: string; operationId: string }) => {
+      const { error } = await getSupabase().rpc("registrar_envio_mensalidade", {
+        p_cobranca_id: chargeId,
+        p_operacao_id: operationId,
+      });
+      if (error) throw error;
+    },
+    onSuccess: () => {
+      refresh(qc);
+      toast.success("Cobrança enviada registrada");
+    },
+  });
+}
 
 export type NewClientCharge = Pick<
   Charge,
@@ -104,21 +161,23 @@ export function useNewClientCharges(month: string, clientIds: string[]) {
 }
 
 // Lança as mensalidades recorrentes que faltam (de um cliente ou de todos).
-async function generateFees(clientId?: string) {
+async function generateFees(qc: QueryClient, clientId?: string) {
   const gen = await getSupabase().rpc(
     "gerar_mensalidades",
     clientId ? { p_cliente_id: clientId } : {},
   );
   // PGRST202 = função ainda não criada (migration não aplicada): só lista.
   if (gen.error && gen.error.code !== "PGRST202") throw gen.error;
+  if (Number(gen.data) > 0) void qc.invalidateQueries({ queryKey: FINANCE_KEYS.monthly });
 }
 
 export function useClientCharges(clientId: string) {
+  const qc = useQueryClient();
   return useQuery({
     queryKey: FINANCE_KEYS.clientCharges(clientId),
     staleTime: STALE,
     queryFn: async () => {
-      await generateFees(clientId);
+      await generateFees(qc, clientId);
       const { data, error } = await getSupabase()
         .from("cobrancas_situacao")
         .select("*")
@@ -150,11 +209,12 @@ export function useClientKits(clientId: string) {
 // Tela Financeiro: lança as mensalidades de todos e traz o que está em aberto
 // e as compras de kit (volume pequeno).
 export function usePendingFinance() {
+  const qc = useQueryClient();
   return useQuery({
     queryKey: FINANCE_KEYS.pending,
     staleTime: STALE,
     queryFn: async () => {
-      await generateFees();
+      await generateFees(qc);
       const supabase = getSupabase();
       const [charges, kits] = await Promise.all([
         supabase
@@ -306,16 +366,30 @@ export function useUpdateChargeStatus() {
     }: {
       charge: Charge;
       patch: Partial<
-        Pick<Charge, "status" | "data_pagamento" | "data_envio_link" | "link_pagamento">
+        Pick<
+          Charge,
+          | "status"
+          | "data_pagamento"
+          | "data_envio_link"
+          | "link_pagamento"
+          | "forma_pagamento_baixa"
+        >
       >;
       message: string;
     }) => {
-      const { data, error } = await getSupabase()
-        .from("cobrancas")
-        .update(patch)
-        .eq("id", charge.id)
-        .select("id");
+      let query = getSupabase().from("cobrancas").update(patch).eq("id", charge.id);
+      if (patch.status === "pago") {
+        query = query
+          .in("status", ["pendente", "link_enviado", "atrasado"])
+          .eq("valor", charge.valor)
+          .eq("vencimento", charge.vencimento);
+      }
+      const { data, error } = await query.select("id");
       if (error) throw error;
+      if (patch.status === "pago" && !data?.length) {
+        refresh(qc);
+        throw new Error("A cobrança já foi paga, cancelada ou alterada. Atualize os dados.");
+      }
       return assertAffected(data)[0];
     },
     onSuccess: (_row, { message }) => {

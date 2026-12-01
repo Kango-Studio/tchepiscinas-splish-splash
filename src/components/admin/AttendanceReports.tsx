@@ -112,7 +112,7 @@ function useCardCapture() {
 // Seção na aba Relatórios
 // ---------------------------------------------------------------------------
 
-export function AttendanceReportsSection() {
+export function AttendanceReportsSection({ onOpenClient }: { onOpenClient: (id: string) => void }) {
   const data = useClientRows();
   const [month, setMonth] = useState(() => {
     // Padrão: mês anterior (o relatório é enviado depois que o mês fecha).
@@ -272,6 +272,7 @@ export function AttendanceReportsSection() {
             sent={sentByClient.get(reports[0].client.id)}
             sendsLoading={sendsQuery.isPending}
             capture={capture}
+            onOpenClient={onOpenClient}
             expanded
           />
         ) : (
@@ -281,6 +282,7 @@ export function AttendanceReportsSection() {
             sentByClient={sentByClient}
             sendsLoading={sendsQuery.isPending}
             capture={capture}
+            onOpenClient={onOpenClient}
           />
         ))}
 
@@ -301,12 +303,14 @@ function AllReports({
   sentByClient,
   sendsLoading,
   capture,
+  onOpenClient,
 }: {
   reports: ClientReport[];
   period: Period;
   sentByClient: Map<string | null, ReportSend>;
   sendsLoading: boolean;
   capture: Capture;
+  onOpenClient: (id: string) => void;
 }) {
   const [zipProgress, setZipProgress] = useState<number | null>(null);
   const sentCount = reports.filter((r) => sentByClient.has(r.client.id)).length;
@@ -370,6 +374,7 @@ function AllReports({
             sent={sentByClient.get(r.client.id)}
             sendsLoading={sendsLoading}
             capture={capture}
+            onOpenClient={onOpenClient}
           />
         ))}
       </ul>
@@ -383,6 +388,7 @@ function AttendanceReportItem({
   sent,
   sendsLoading,
   capture,
+  onOpenClient,
   expanded = false,
 }: {
   report: ClientReport;
@@ -390,6 +396,7 @@ function AttendanceReportItem({
   sent?: ReportSend;
   sendsLoading: boolean;
   capture: Capture;
+  onOpenClient: (id: string) => void;
   expanded?: boolean;
 }) {
   const { client, visits } = report;
@@ -401,7 +408,12 @@ function AttendanceReportItem({
   const unmarkSent = useUnmarkReportSent();
 
   // Muda a lista de visitas (edição em outra aba): a imagem antiga não vale mais.
-  const contentKey = visits.map((v) => `${v.id}:${v.updated_at}`).join("|");
+  const contentKey = JSON.stringify([
+    client.name,
+    client.tech?.name,
+    period.month,
+    visits.map((v) => [v.id, v.updated_at]),
+  ]);
   useEffect(() => {
     setFile(null);
   }, [contentKey]);
@@ -491,7 +503,13 @@ function AttendanceReportItem({
     <li className="flex list-none flex-col gap-3 rounded-2xl border border-separator p-3">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <div className="min-w-0 flex-1">
-          <p className="font-medium text-foreground">{client.name}</p>
+          <button
+            type="button"
+            className="text-left font-medium text-accent underline"
+            onClick={() => onOpenClient(client.id)}
+          >
+            {client.name}
+          </button>
           <p className="text-xs text-muted">
             {visits.length} {visits.length === 1 ? "visita" : "visitas"} em {monthName}
             {sendsLoading ? null : sent ? (

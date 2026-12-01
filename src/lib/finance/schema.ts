@@ -68,6 +68,7 @@ export type Charge = {
   link_pagamento: string | null;
   data_envio_link: string | null;
   data_pagamento: string | null;
+  forma_pagamento_baixa?: PaymentMethod | null;
   status: ChargeStatus;
   observacao: string | null;
   created_at: string;

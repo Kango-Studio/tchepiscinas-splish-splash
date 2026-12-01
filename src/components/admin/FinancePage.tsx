@@ -6,6 +6,7 @@ import {
   Card,
   EmptyState,
   Skeleton,
+  Tabs,
   ToggleButton,
   ToggleButtonGroup,
   Tooltip,
@@ -49,6 +50,7 @@ import type { Charge } from "@/lib/finance/schema";
 import { Dialog, DialogTrigger } from "@/components/ui/dialog";
 import { NewClientsReport } from "./NewClientsReport";
 import { clientsStartingInMonth } from "@/lib/finance/new-clients";
+import { MonthlyPayments } from "./MonthlyPayments";
 
 const stagger = (i: number) => ({ "--i": i }) as React.CSSProperties;
 
@@ -81,17 +83,50 @@ const COLOR_STYLES: Record<
 
 type Filter = "todas" | AlertColor;
 
-export function FinancePage({
-  selectedMonth,
-  reportOpen,
-  onMonthChange,
-  onReportChange,
-}: {
+type FinancePageProps = {
   selectedMonth?: string;
   reportOpen: boolean;
   onMonthChange: (month: string) => void;
   onReportChange: (open: boolean, month: string) => void;
-}) {
+};
+
+export function FinancePage(props: FinancePageProps) {
+  return (
+    <div className="flex min-w-0 flex-col gap-4">
+      <h1 className="text-2xl font-semibold tracking-tight text-pool-deep md:text-3xl">
+        Financeiro
+      </h1>
+      <Tabs defaultSelectedKey="pendencias">
+        <Tabs.ListContainer>
+          <Tabs.List aria-label="Seções do Financeiro">
+            <Tabs.Tab id="pendencias">
+              Pendências
+              <Tabs.Indicator />
+            </Tabs.Tab>
+            <Tabs.Tab id="controle">
+              <Tabs.Separator />
+              Controle de pagamentos
+              <Tabs.Indicator />
+            </Tabs.Tab>
+          </Tabs.List>
+        </Tabs.ListContainer>
+        <Tabs.Panel id="pendencias">
+          <PendingFinancePage {...props} />
+        </Tabs.Panel>
+        <Tabs.Panel id="controle">
+          <MonthlyPayments />
+        </Tabs.Panel>
+      </Tabs>
+    </div>
+  );
+}
+
+function PendingFinancePage({
+  selectedMonth,
+  reportOpen,
+  onMonthChange,
+  onReportChange,
+}: FinancePageProps) {
   const data = useClientRows();
   const pending = usePendingFinance();
   const sales = useSales();
@@ -159,9 +194,6 @@ export function FinancePage({
     <>
       <div className="flex flex-col gap-5">
         <div className="animate-admin-rise">
-          <h1 className="text-2xl font-semibold tracking-tight text-pool-deep md:text-3xl">
-            Financeiro
-          </h1>
           <p className="text-sm text-muted">
             Pendências de cobrança de todos os clientes. As mensalidades do mês e do próximo mês são
             lançadas ao abrir esta tela.
@@ -373,7 +405,11 @@ export function FinancePage({
         )}
       </div>
 
-      <PayDialog charge={payCharge} onClose={() => setPayCharge(null)} />
+      <PayDialog
+        charge={payCharge}
+        method={data.rows.find((client) => client.id === payCharge?.cliente_id)?.forma_pagamento}
+        onClose={() => setPayCharge(null)}
+      />
       <LinkSentDialog target={linkTarget} onClose={() => setLinkTarget(null)} />
       <RefillDialog target={refillTarget} onClose={() => setRefillTarget(null)} />
     </>
