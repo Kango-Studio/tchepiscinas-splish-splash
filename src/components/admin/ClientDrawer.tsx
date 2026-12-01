@@ -19,6 +19,7 @@ import {
   BILLING_TYPES,
   clientFormSchema,
   formatMoney,
+  monthlyAutomationDefaults,
   PAYMENT_METHODS,
   type Client,
   type ClientFormInput,
@@ -29,6 +30,8 @@ import {
 import { PAYMENT_METHOD_LABELS, formatMonth } from "@/lib/finance/schema";
 import { todayISO } from "./filters";
 import { describeDbError } from "./leads-api";
+import { describeFinanceError } from "./finance-api";
+import { MonthlyAutomationFields } from "./MonthlyAutomationFields";
 import { useDeleteClient, useSaveClient } from "./visits-api";
 import { ActiveSwitch, NumberInput, OptionSelect } from "./visits-ui";
 import { PendingLabel, StatusAlert } from "./ui";
@@ -37,6 +40,7 @@ const NO_TECH = "__none";
 
 function toFormInput(client?: Client): ClientFormInput {
   return {
+    ...monthlyAutomationDefaults(client),
     name: client?.name ?? "",
     whatsapp: client?.whatsapp ? formatBrazilPhone(client.whatsapp) : "",
     active: client?.active ?? true,
@@ -164,15 +168,39 @@ function ClientForm({
   const {
     control,
     handleSubmit,
-    formState: { dirtyFields, isDirty, isSubmitting },
+    register,
+    formState: { dirtyFields, errors, isDirty, isSubmitting },
   } = useForm<ClientFormInput, unknown, ClientFormValues>({
     resolver: zodResolver(clientFormSchema),
     defaultValues: toFormInput(client),
   });
 
   const billingType = useWatch({ control, name: "billing_type" });
+  const paymentMethod = useWatch({ control, name: "forma_pagamento" });
   const planId = useWatch({ control, name: "plan_id" });
   const plan = plans.find((p) => p.id === planId);
+  const monthlyPrice = (
+    <Controller
+      control={control}
+      name="custom_price"
+      render={({ field, fieldState }) => (
+        <NumberInput
+          label="Valor da mensalidade"
+          currency
+          value={field.value}
+          onChange={field.onChange}
+          onBlur={field.onBlur}
+          error={fieldState.error?.message}
+          placeholder={plan ? formatMoney(plan.default_price) : undefined}
+          description={
+            plan
+              ? `Vazio = valor do plano (${formatMoney(plan.default_price)})`
+              : "Vazio = valor do plano"
+          }
+        />
+      )}
+    />
+  );
 
   // Piscineiros inativos só aparecem se já forem o responsável deste cliente.
   const techOptions = [
@@ -189,7 +217,9 @@ function ClientForm({
       const { primeira_mensalidade_em, ...registration } = values;
       const historicalDate = dirtyFields.primeira_mensalidade_em ? { primeira_mensalidade_em } : {};
       const onlyHistoricalDate =
-        client && Object.keys(dirtyFields).every((field) => field === "primeira_mensalidade_em");
+        client &&
+        isDirty &&
+        Object.keys(dirtyFields).every((field) => field === "primeira_mensalidade_em");
       const saved = await saveClient.mutateAsync({
         id: client?.id,
         values: onlyHistoricalDate
@@ -203,7 +233,7 @@ function ClientForm({
       onSaved?.(saved);
       onClose();
     } catch (error) {
-      setSubmitError(describeDbError(error));
+      setSubmitError(describeFinanceError(error));
     }
   };
 
@@ -291,26 +321,7 @@ function ClientForm({
                 />
               )}
             />
-            <Controller
-              control={control}
-              name="custom_price"
-              render={({ field, fieldState }) => (
-                <NumberInput
-                  label="Valor da mensalidade"
-                  currency
-                  value={field.value}
-                  onChange={field.onChange}
-                  onBlur={field.onBlur}
-                  error={fieldState.error?.message}
-                  placeholder={plan ? formatMoney(plan.default_price) : undefined}
-                  description={
-                    plan
-                      ? `Vazio = valor do plano (${formatMoney(plan.default_price)})`
-                      : "Vazio = valor do plano"
-                  }
-                />
-              )}
-            />
+            {billingType !== "pago" && monthlyPrice}
             <Controller
               control={control}
               name="billing_type"
@@ -329,14 +340,10 @@ function ClientForm({
           {billingType === "pago" && (
             <section className="animate-admin-rise flex flex-col gap-4 rounded-2xl bg-surface-secondary/60 p-4">
               <div>
-                <h3 className="text-sm font-semibold">Mensalidade recorrente</h3>
-                <p className="text-xs text-muted">
-                  Com o dia e o mês de início, a mensalidade é lançada sozinha todo mês, no dia de
-                  vencimento, enquanto o cliente estiver ativo. A do mês que vem já fica na lista da
-                  aba Financeiro para dar baixa.
-                </p>
+                <h3 className="text-sm font-semibold">Pagamento</h3>
               </div>
               <div className="grid gap-4 sm:grid-cols-2">
+                {monthlyPrice}
                 <Controller
                   control={control}
                   name="forma_pagamento"
@@ -349,10 +356,7 @@ function ClientForm({
                       error={fieldState.error?.message}
                       options={PAYMENT_METHODS.map((m) => ({
                         id: m,
-                        label:
-                          m === "boleto"
-                            ? "Boleto (só clientes antigos)"
-                            : PAYMENT_METHOD_LABELS[m],
+                        label: PAYMENT_METHOD_LABELS[m],
                       }))}
                     />
                   )}
@@ -386,16 +390,23 @@ function ClientForm({
                       onBlur={field.onBlur}
                       isInvalid={!!fieldState.error}
                     >
-                      <Label>Cobrar a partir de</Label>
+                      <Label>Mês e ano de início das mensalidades</Label>
                       <Input variant="secondary" />
-                      {!fieldState.error && (
-                        <p className="text-xs text-muted">
-                          Mês passado lança as mensalidades desde lá. Vazio = não lança.
-                        </p>
-                      )}
                       <FieldError>{fieldState.error?.message}</FieldError>
                     </TextField>
                   )}
+                />
+                <MonthlyAutomationFields
+                  generation={register("gerar_mensalidades_auto")}
+                  cardDebit={
+                    paymentMethod === "cartao" ? register("debito_automatico_cartao") : undefined
+                  }
+                  price={register("mensalidade_reajuste_valor", {
+                    setValueAs: (value) => (value === "" ? "" : Number(value)),
+                  })}
+                  month={register("mensalidade_reajuste_desde")}
+                  priceError={errors.mensalidade_reajuste_valor?.message}
+                  monthError={errors.mensalidade_reajuste_desde?.message}
                 />
               </div>
             </section>
@@ -515,7 +526,7 @@ function ClientForm({
           type="submit"
           form="client-form"
           isPending={isSubmitting || saveClient.isPending}
-          isDisabled={!!client && !isDirty}
+          isDisabled={!!client && !isDirty && !client.gerar_mensalidades_auto}
         >
           {({ isPending }) => (
             <PendingLabel isPending={isPending}>

@@ -50,14 +50,10 @@ import { SERVICE_LABELS } from "@/lib/visits/services";
 import type { ReportSend, Visit } from "@/lib/visits/schema";
 import { todayISO } from "./filters";
 import { describeDbError } from "./leads-api";
-import {
-  useMarkReportSent,
-  useReportSends,
-  useUnmarkReportSent,
-  useVisitsInRange,
-} from "./visits-api";
+import { useMarkReportSent, useReportSends, useVisitsInRange } from "./visits-api";
 import { useClientRows, type ClientRow } from "./visits-ui";
 import { PendingLabel, formatDateTime } from "./ui";
+import { ReportChargeActions } from "./ReportChargeActions";
 
 const ALL = "__all";
 const MONTHS_BACK = 12;
@@ -405,7 +401,6 @@ function AttendanceReportItem({
   const [preview, setPreview] = useState<string | null>(null);
   const [busy, setBusy] = useState<"download" | "share" | null>(null);
   const markSent = useMarkReportSent();
-  const unmarkSent = useUnmarkReportSent();
 
   // Muda a lista de visitas (edição em outra aba): a imagem antiga não vale mais.
   const contentKey = JSON.stringify([
@@ -512,12 +507,14 @@ function AttendanceReportItem({
           </button>
           <p className="text-xs text-muted">
             {visits.length} {visits.length === 1 ? "visita" : "visitas"} em {monthName}
-            {sendsLoading ? null : sent ? (
-              <span className="text-emerald-700"> · enviado em {formatDateTime(sent.sent_at)}</span>
-            ) : (
-              <> · não enviado</>
-            )}
           </p>
+          {!sendsLoading && (
+            <p className="text-xs text-muted">
+              {sent
+                ? `Relatório enviado em ${formatDateTime(sent.sent_at)}`
+                : "Relatório pendente de envio"}
+            </p>
+          )}
         </div>
         {!expanded && (
           <Button size="sm" variant="ghost" onPress={() => setShowPreview((v) => !v)}>
@@ -596,27 +593,7 @@ function AttendanceReportItem({
           </Button>
         )}
         <div className="col-span-2 flex items-center sm:ml-auto">
-          {sent ? (
-            <Button
-              size="sm"
-              variant="ghost"
-              isPending={unmarkSent.isPending}
-              onPress={() =>
-                unmarkSent.mutate(sent, {
-                  onError: (error) =>
-                    toast.danger("Não foi possível desfazer", {
-                      description: describeDbError(error),
-                    }),
-                })
-              }
-            >
-              {({ isPending }) => (
-                <PendingLabel isPending={isPending} icon={<CircleCheck className="size-4" />}>
-                  Desfazer envio
-                </PendingLabel>
-              )}
-            </Button>
-          ) : (
+          {!sent && (
             <Button
               size="sm"
               variant="tertiary"
@@ -625,11 +602,20 @@ function AttendanceReportItem({
               onPress={() => void markAsSent()}
             >
               {({ isPending }) => (
-                <PendingLabel isPending={isPending}>Marcar como enviado</PendingLabel>
+                <PendingLabel isPending={isPending}>
+                  Marcar apenas o relatório como enviado
+                </PendingLabel>
               )}
             </Button>
           )}
         </div>
+        <ReportChargeActions
+          clientId={client.id}
+          clientName={client.name}
+          month={period.start}
+          sent={sent}
+          disabled={sendsLoading || markSent.isPending}
+        />
       </div>
       {!client.whatsapp && (
         <p className="-mt-1 text-xs text-muted">

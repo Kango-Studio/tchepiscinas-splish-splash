@@ -15,6 +15,8 @@ export type SendRecord = {
   registrado_em: string;
   registrado_por: string;
   origem: string;
+  corrigido_em?: string | null;
+  corrigido_por?: string | null;
 };
 
 const saoPauloDate = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Sao_Paulo" });
@@ -56,9 +58,10 @@ export function summarizeMonthlyClient(
   const fees = charges
     .filter((charge) => charge.status !== "cancelado")
     .sort((a, b) => a.vencimento.localeCompare(b.vencimento));
-  const history = charges
+  const allHistory = charges
     .flatMap((charge) => getChargeHistory(charge, sendsByCharge.get(charge.id) ?? []))
     .sort((a, b) => b.registrado_em.localeCompare(a.registrado_em));
+  const history = allHistory.filter((event) => !event.corrigido_em);
   let total = 0;
   let received = 0;
   let late = 0;
@@ -95,5 +98,5 @@ export function summarizeMonthlyClient(
             : "open";
   // Com várias mensalidades, o vencimento exibido é o primeiro ainda em aberto.
   const due = (fees.find((fee) => fee.status !== "pago") ?? fees[0])?.vencimento ?? null;
-  return { status, fees, history, total, received, balance, late, due } as const;
+  return { status, fees, history, allHistory, total, received, balance, late, due } as const;
 }

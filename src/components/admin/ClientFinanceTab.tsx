@@ -26,10 +26,11 @@ import {
   PAYMENT_METHODS,
   clientPrice,
   formatMoney,
+  monthlyAutomationDefaults,
   type PaymentMethod,
 } from "@/lib/visits/schema";
 import { STAGE_DATE_FIELD, STAGE_LABELS, STAGE_STATUS, stageIndex } from "@/lib/finance/onboarding";
-import { financeDate } from "@/lib/finance/monthly-payments";
+import { financeDate, getChargeHistory } from "@/lib/finance/monthly-payments";
 import { OnboardingDialog } from "./finance-dialogs";
 import {
   CHARGE_STATUS_LABELS,
@@ -62,15 +63,18 @@ import {
   useClientCharges,
   useClientKits,
   useMonthlyReceipt,
+  useMonthlySendHistory,
   useRegisterKit,
+  useRegisterMonthlySend,
   useSaveCharge,
   useSavePayment,
   useUpdateChargeStatus,
 } from "./finance-api";
 import { NumberInput, OptionSelect, type ClientRow } from "./visits-ui";
-import { PendingLabel, StatusAlert, formatDate } from "./ui";
+import { PendingLabel, StatusAlert, formatDate, formatDateTime } from "./ui";
 import { useClientSales } from "./first-visit-api";
 import { PaymentLinkActions, PaymentLinksDialog, type PaymentLinkDialog } from "./PaymentLinks";
+import { MonthlyAutomationFields } from "./MonthlyAutomationFields";
 
 const stagger = (i: number) => ({ "--i": i }) as React.CSSProperties;
 
@@ -81,6 +85,7 @@ export type FinanceDialog =
   | { kind: "kit" }
   | { kind: "charge"; charge?: Charge; initialType?: ChargeType; periodDue?: string }
   | { kind: "pay"; charge: Charge }
+  | { kind: "monthly-send"; charge: Charge }
   | { kind: "cancel"; charge: Charge }
   | { kind: "onboarding" }
   | PaymentLinkDialog
@@ -323,7 +328,8 @@ function OnboardingCard({
 
 function PaymentCard({ client, onEdit }: { client: ClientRow; onEdit: () => void }) {
   const price = clientPrice(client, client.plan);
-  const recurring = !!client.dia_vencimento && !!client.mensalidade_desde;
+  const recurring =
+    client.gerar_mensalidades_auto && !!client.dia_vencimento && !!client.mensalidade_desde;
   return (
     <Card className="animate-admin-rise gap-2 p-4 sm:p-5" style={stagger(1)}>
       <div className="flex items-center justify-between gap-2">
@@ -341,6 +347,11 @@ function PaymentCard({ client, onEdit }: { client: ClientRow; onEdit: () => void
             <span className="text-muted">Não informada</span>
           )}
         </InfoRow>
+        {client.forma_pagamento === "cartao" && (
+          <InfoRow label="Débito automático no cartão">
+            {client.debito_automatico_cartao ? "Configurado" : "Desligado"}
+          </InfoRow>
+        )}
         <InfoRow label="Mensalidade">
           {client.billing_type === "parceria" ? (
             <span className="text-muted">Parceria (não paga)</span>
@@ -378,14 +389,15 @@ function PaymentCard({ client, onEdit }: { client: ClientRow; onEdit: () => void
               </span>
             </>
           ) : (
-            <>
-              <span className="text-muted">Desligada</span>
-              <span className="block text-xs font-normal text-muted">
-                {client.dia_vencimento ? "falta o mês de início" : "falta o dia e o mês de início"}
-              </span>
-            </>
+            <span className="text-muted">Desligada</span>
           )}
         </InfoRow>
+        {client.mensalidade_reajuste_desde && client.mensalidade_reajuste_valor && (
+          <InfoRow label="Reajuste">
+            {formatMoney(client.mensalidade_reajuste_valor)} a partir de{" "}
+            {formatMonth(client.mensalidade_reajuste_desde)}
+          </InfoRow>
+        )}
       </dl>
     </Card>
   );
@@ -588,6 +600,12 @@ function ChargeItem({
           {details.length > 0 && ` · ${details.join(" · ")}`}
         </p>
         {c.observacao && <p className="text-xs text-muted">{c.observacao}</p>}
+        {c.tipo === "mensalidade" && (
+          <ClientMonthlySends
+            charge={c}
+            onSend={() => onOpen({ kind: "monthly-send", charge: c })}
+          />
+        )}
       </div>
       <div className="flex items-center gap-1 self-end sm:self-auto">
         {c.link_pagamento && (
@@ -609,7 +627,7 @@ function ChargeItem({
         {isOpen && (
           <Button size="sm" variant="secondary" onPress={() => onOpen({ kind: "pay", charge: c })}>
             <Check className="size-4" />
-            Marcar paga
+            {c.tipo === "mensalidade" ? "Confirmar recebimento" : "Marcar paga"}
           </Button>
         )}
         {(c.tipo !== "mensalidade" || c.status !== "pago") && (
@@ -648,6 +666,103 @@ function ChargeItem({
         )}
       </div>
     </li>
+  );
+}
+
+function ClientMonthlySends({ charge, onSend }: { charge: Charge; onSend: () => void }) {
+  const [showHistory, setShowHistory] = useState(false);
+  const query = useMonthlySendHistory(charge.id, showHistory);
+  const history = getChargeHistory(charge, query.data ?? []);
+
+  return (
+    <div className="mt-2 flex flex-col items-start gap-2">
+      <div className="flex flex-wrap gap-1">
+        {isOpenCharge(charge) && (
+          <Button size="sm" variant="ghost" onPress={onSend}>
+            Registrar cobrança enviada
+          </Button>
+        )}
+        <Button
+          size="sm"
+          variant="ghost"
+          aria-expanded={showHistory}
+          onPress={() => setShowHistory(!showHistory)}
+        >
+          {showHistory ? "Ocultar histórico de envios" : "Ver histórico de envios"}
+        </Button>
+      </div>
+      {showHistory &&
+        (query.error ? (
+          <p role="alert">{describeFinanceError(query.error)}</p>
+        ) : query.isPending ? (
+          <p>Carregando histórico…</p>
+        ) : history.length === 0 ? (
+          <p className="text-xs text-muted">Nenhum envio registrado.</p>
+        ) : (
+          <ul className="text-xs text-muted">
+            {history.map((event) => (
+              <li key={event.id}>
+                {event.origem} ·{" "}
+                {event.legacy ? formatDate(event.day) : formatDateTime(event.registrado_em)}
+                {event.corrigido_em && ` · Corrigido em ${formatDateTime(event.corrigido_em)}`}
+              </li>
+            ))}
+          </ul>
+        ))}
+    </div>
+  );
+}
+
+function MonthlySendDialog({
+  charge,
+  clientName,
+  onClose,
+}: {
+  charge: Charge;
+  clientName: string;
+  onClose: () => void;
+}) {
+  const operation = useRef<string | null>(null);
+  const send = useRegisterMonthlySend();
+  return (
+    <Modal.Backdrop
+      isOpen
+      onOpenChange={(open) => {
+        if (!open && !send.isPending) onClose();
+      }}
+    >
+      <Modal.Container>
+        <Modal.Dialog>
+          <Modal.Header>
+            <Modal.Heading>Registrar cobrança enviada</Modal.Heading>
+          </Modal.Header>
+          <Modal.Body>
+            <p>{clientName}</p>
+            <p>
+              {formatMonth(charge.vencimento)} · {formatMoney(charge.valor)} · vence em{" "}
+              {formatDate(charge.vencimento)}
+            </p>
+            {send.error && <p role="alert">{describeFinanceError(send.error)}</p>}
+          </Modal.Body>
+          <Modal.Footer>
+            <Button variant="secondary" isDisabled={send.isPending} onPress={onClose}>
+              Cancelar
+            </Button>
+            <Button
+              isPending={send.isPending}
+              onPress={() =>
+                send.mutate(
+                  { chargeId: charge.id, operationId: (operation.current ??= crypto.randomUUID()) },
+                  { onSuccess: onClose },
+                )
+              }
+            >
+              Confirmar envio
+            </Button>
+          </Modal.Footer>
+        </Modal.Dialog>
+      </Modal.Container>
+    </Modal.Backdrop>
   );
 }
 
@@ -693,6 +808,9 @@ export function FinanceDialogs({
         clientName={client.name}
         onClose={onClose}
       />
+      {dialog?.kind === "monthly-send" && (
+        <MonthlySendDialog charge={dialog.charge} clientName={client.name} onClose={onClose} />
+      )}
       <CancelDialog charge={dialog?.kind === "cancel" ? dialog.charge : null} onClose={onClose} />
       <OnboardingDialog client={client} isOpen={dialog?.kind === "onboarding"} onClose={onClose} />
       {dialog?.kind === "payment-links" && (
@@ -800,10 +918,12 @@ function PaymentForm({ client, onClose }: { client: ClientRow; onClose: () => vo
     control,
     handleSubmit,
     watch,
-    formState: { isDirty, isSubmitting },
+    register,
+    formState: { errors, isSubmitting },
   } = useForm<PaymentFormInput, unknown, PaymentFormValues>({
     resolver: zodResolver(paymentFormSchema),
     defaultValues: {
+      ...monthlyAutomationDefaults(client),
       forma_pagamento: client.forma_pagamento ?? "",
       custom_price: client.custom_price ?? undefined,
       dia_vencimento: client.dia_vencimento ?? undefined,
@@ -818,7 +938,7 @@ function PaymentForm({ client, onClose }: { client: ClientRow; onClose: () => vo
   const method = watch("forma_pagamento");
   const options = PAYMENT_METHODS.map((m) => ({
     id: m,
-    label: m === "boleto" ? "Boleto (só clientes antigos)" : PAYMENT_METHOD_LABELS[m],
+    label: PAYMENT_METHOD_LABELS[m],
   }));
 
   const onSubmit = async (values: PaymentFormValues) => {
@@ -857,13 +977,6 @@ function PaymentForm({ client, onClose }: { client: ClientRow; onClose: () => vo
               />
             )}
           />
-          {method === "boleto" && client.forma_pagamento !== "boleto" && (
-            <StatusAlert
-              status="warning"
-              title="Boleto é só para clientes antigos"
-              description="Clientes do plano novo pagam por Pix ou cartão de crédito."
-            />
-          )}
           <div className="grid gap-4 sm:grid-cols-2">
             <Controller
               control={control}
@@ -916,17 +1029,26 @@ function PaymentForm({ client, onClose }: { client: ClientRow; onClose: () => vo
                 onBlur={field.onBlur}
                 isInvalid={!!fieldState.error}
               >
-                <Label>Cobrar a partir de</Label>
+                <Label>Mês e ano de início das mensalidades</Label>
                 <Input variant="secondary" />
                 {!fieldState.error && (
                   <p className="text-xs text-muted">
-                    A recorrência lança as mensalidades do mês atual e do próximo enquanto o cliente
-                    estiver ativo. Com o campo vazio, a recorrência fica desligada.
+                    A geração preenche o mês atual e os dois seguintes, a partir do início do plano.
                   </p>
                 )}
                 <FieldError>{fieldState.error?.message}</FieldError>
               </TextField>
             )}
+          />
+          <MonthlyAutomationFields
+            generation={register("gerar_mensalidades_auto")}
+            cardDebit={method === "cartao" ? register("debito_automatico_cartao") : undefined}
+            price={register("mensalidade_reajuste_valor", {
+              setValueAs: (value) => (value === "" ? "" : Number(value)),
+            })}
+            month={register("mensalidade_reajuste_desde")}
+            priceError={errors.mensalidade_reajuste_valor?.message}
+            monthError={errors.mensalidade_reajuste_desde?.message}
           />
           {startChanged && startMonth && startMonth < currentMonthInput && (
             <StatusAlert
@@ -947,7 +1069,6 @@ function PaymentForm({ client, onClose }: { client: ClientRow; onClose: () => vo
       <FormFooter
         formId="payment-form"
         busy={isSubmitting || savePayment.isPending}
-        disabled={!isDirty}
         label="Salvar"
         onClose={onClose}
       />

@@ -41,8 +41,10 @@ begin
     and registrado_em is not null and registrado_por = auth.uid());
   assert (select situacao = 'atrasado' from public.cobrancas_situacao where id = mensalidade);
 
-  update public.clients set custom_price = 180 where id = cliente;
-  assert public.gerar_mensalidades(cliente) = 2;
+  update public.clients set custom_price = 180, forma_pagamento = 'pix',
+    gerar_mensalidades_auto = true where id = cliente;
+  assert (select count(*) = 3 from public.cobrancas where cliente_id = cliente
+    and vencimento >= mes_atual and vencimento < mes_atual + interval '3 months');
   assert public.gerar_mensalidades(cliente) = 0;
   assert not exists (select 1 from public.cobrancas where cliente_id = cliente
     and vencimento >= inicio and vencimento < mes_anterior);

@@ -207,7 +207,8 @@ export function useReportSends(kind: ReportSend["kind"], periodStart: string) {
         .from("report_sends")
         .select("*")
         .eq("kind", kind)
-        .eq("period_start", periodStart);
+        .eq("period_start", periodStart)
+        .is("corrected_at", null);
       if (error) throw error;
       return data as ReportSend[];
     },

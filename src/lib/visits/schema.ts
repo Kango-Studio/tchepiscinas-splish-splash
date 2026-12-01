@@ -52,6 +52,10 @@ export type Client = {
   etapa_onboarding: OnboardingStage;
   // Primeiro mês (AAAA-MM-01) da mensalidade recorrente. Vazio = não gera.
   mensalidade_desde: string | null;
+  gerar_mensalidades_auto: boolean;
+  debito_automatico_cartao: boolean;
+  mensalidade_reajuste_valor: number | null;
+  mensalidade_reajuste_desde: string | null;
   primeira_mensalidade_em: string | null;
   primeira_mensalidade_referencia?: string | null;
   // Data de cada etapa da esteira (migration 20261112160000_financeiro_esteira.sql).
@@ -216,8 +220,64 @@ const days = z
   .min(0, "Valor inválido")
   .max(365, "Valor muito alto");
 
+export function monthlyAutomationDefaults(client?: Client) {
+  return {
+    gerar_mensalidades_auto: client?.gerar_mensalidades_auto ?? false,
+    debito_automatico_cartao: client?.debito_automatico_cartao ?? false,
+    mensalidade_reajuste_valor: client?.mensalidade_reajuste_valor ?? ("" as const),
+    mensalidade_reajuste_desde: client?.mensalidade_reajuste_desde?.slice(0, 7) ?? "",
+  };
+}
+
+export const monthlyAutomationFields = {
+  gerar_mensalidades_auto: z.boolean().default(false),
+  debito_automatico_cartao: z.boolean().default(false),
+  mensalidade_reajuste_valor: z
+    .union([z.number().positive("Informe um valor maior que zero"), z.literal("")])
+    .optional()
+    .transform((v) => (typeof v === "number" ? v : null)),
+  mensalidade_reajuste_desde: z
+    .string()
+    .optional()
+    .refine((v) => !v || /^\d{4}-(0[1-9]|1[0-2])$/.test(v), "Informe mês e ano da vigência")
+    .transform((v) => (v ? `${v}-01` : null)),
+};
+
+export function validateMonthlyAutomation(
+  v: z.output<z.ZodObject<typeof monthlyAutomationFields>> & {
+    forma_pagamento: PaymentMethod | null;
+    custom_price: number | null;
+    dia_vencimento: number | null;
+    mensalidade_desde: string | null;
+  },
+  ctx: z.RefinementCtx,
+) {
+  const required = (path: string, message: string) =>
+    ctx.addIssue({ code: "custom", path: [path], message });
+  if (v.gerar_mensalidades_auto) {
+    if (!v.forma_pagamento) required("forma_pagamento", "Escolha a forma de pagamento");
+    if (v.custom_price === 0) required("custom_price", "Informe um valor maior que zero");
+    if (!v.dia_vencimento) required("dia_vencimento", "Informe o dia do vencimento");
+    if (!v.mensalidade_desde) required("mensalidade_desde", "Informe o mês e o ano de início");
+  }
+  if (v.mensalidade_reajuste_valor && !v.mensalidade_reajuste_desde)
+    required("mensalidade_reajuste_desde", "Informe o mês e o ano do reajuste");
+  if (v.mensalidade_reajuste_desde && !v.mensalidade_reajuste_valor)
+    required("mensalidade_reajuste_valor", "Informe o novo valor da mensalidade");
+}
+
+export const normalizeCardDebit = <
+  T extends { forma_pagamento: PaymentMethod | null; debito_automatico_cartao: boolean },
+>(
+  v: T,
+) => ({
+  ...v,
+  debito_automatico_cartao: v.forma_pagamento === "cartao" && v.debito_automatico_cartao,
+});
+
 export const clientFormSchema = z
   .object({
+    ...monthlyAutomationFields,
     name: nameField(120),
     whatsapp: optionalPhone,
     active: z.boolean(),
@@ -260,16 +320,13 @@ export const clientFormSchema = z
       .transform((v) => (v ? `${v}-01` : null)),
   })
   .superRefine((v, ctx) => {
-    if (v.mensalidade_desde && v.dia_vencimento === null)
-      ctx.addIssue({
-        code: "custom",
-        path: ["dia_vencimento"],
-        message: "Informe o dia para gerar a mensalidade",
-      });
+    if (v.billing_type === "pago") validateMonthlyAutomation(v, ctx);
   })
+  .transform(normalizeCardDebit)
   // A contrapartida só faz sentido para parceiros.
   .transform((v) => ({
     ...v,
+    gerar_mensalidades_auto: v.billing_type === "pago" && v.gerar_mensalidades_auto,
     partnership_terms: v.billing_type === "parceria" ? v.partnership_terms : null,
   }));
 

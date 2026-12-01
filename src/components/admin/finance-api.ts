@@ -114,6 +114,23 @@ export function useRegisterMonthlySend() {
   });
 }
 
+export function useMonthlySendHistory(chargeId: string, enabled: boolean) {
+  return useQuery({
+    queryKey: [...FINANCE_KEYS.all, "monthly-send-history", chargeId],
+    enabled,
+    staleTime: STALE,
+    queryFn: async ({ signal }) => {
+      const { data, error } = await getSupabase()
+        .from("mensalidade_historico_envios")
+        .select("*")
+        .eq("cobranca_id", chargeId)
+        .abortSignal(signal);
+      if (error) throw error;
+      return data as SendRecord[];
+    },
+  });
+}
+
 type ReceiptInput = {
   charge: Charge;
   operationId: string;
@@ -237,10 +254,11 @@ async function generateFees(qc: QueryClient, clientId?: string) {
   if (Number(gen.data) > 0) void qc.invalidateQueries({ queryKey: FINANCE_KEYS.monthly });
 }
 
-export function useClientCharges(clientId: string) {
+export function useClientCharges(clientId: string, enabled = true) {
   const qc = useQueryClient();
   return useQuery({
     queryKey: FINANCE_KEYS.clientCharges(clientId),
+    enabled,
     staleTime: STALE,
     queryFn: async () => {
       await generateFees(qc, clientId);
@@ -313,7 +331,6 @@ export function useSavePayment() {
       return assertAffected(data)[0] as Client;
     },
     onSuccess: (client) => {
-      // Recarregar as cobranças gera as mensalidades com a configuração nova.
       refresh(qc);
       toast.success("Pagamento atualizado", { description: client.name });
     },

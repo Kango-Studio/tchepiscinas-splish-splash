@@ -1,6 +1,12 @@
 import { z } from "zod";
 import { addMonths, format, lastDayOfMonth, parseISO, setDate } from "date-fns";
-import { PAYMENT_METHODS, type PaymentMethod } from "@/lib/visits/schema";
+import {
+  PAYMENT_METHODS,
+  monthlyAutomationFields,
+  normalizeCardDebit,
+  validateMonthlyAutomation,
+  type PaymentMethod,
+} from "@/lib/visits/schema";
 
 // Tabelas das migrations 20261112120000_financeiro.sql e 20261112130000_financeiro_kit.sql.
 
@@ -141,6 +147,7 @@ const notFuture = (v: string) => v <= format(new Date(), "yyyy-MM-dd");
 // Mensalidade recorrente: só é gerada com dia de vencimento e mês de início.
 export const paymentFormSchema = z
   .object({
+    ...monthlyAutomationFields,
     forma_pagamento: z
       .union([z.enum(PAYMENT_METHODS), z.literal("")])
       .optional()
@@ -165,14 +172,8 @@ export const paymentFormSchema = z
       .refine((v) => !v || /^\d{4}-\d{2}$/.test(v), "Informe o mês")
       .transform((v) => (v ? `${v}-01` : null)),
   })
-  .superRefine((v, ctx) => {
-    if (v.mensalidade_desde && v.dia_vencimento === null)
-      ctx.addIssue({
-        code: "custom",
-        path: ["dia_vencimento"],
-        message: "Informe o dia para gerar a mensalidade",
-      });
-  });
+  .superRefine(validateMonthlyAutomation)
+  .transform(normalizeCardDebit);
 
 // Mês "AAAA-MM-01" → "nov/2026".
 export const formatMonth = (iso: string) => {

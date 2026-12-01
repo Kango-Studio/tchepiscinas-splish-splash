@@ -336,6 +336,7 @@ export function MonthlyPayments() {
                     const recurring =
                       client.active &&
                       client.billing_type === "pago" &&
+                      client.gerar_mensalidades_auto &&
                       client.dia_vencimento &&
                       client.mensalidade_desde &&
                       client.mensalidade_desde.slice(0, 7) <= month;
@@ -554,7 +555,7 @@ function MonthlyDetails({
             </p>
             <ul className="space-y-3">
               {row.charges.map((charge) => {
-                const history = row.history.filter((send) => send.cobranca_id === charge.id);
+                const history = row.allHistory.filter((send) => send.cobranca_id === charge.id);
                 const message = [
                   `Oi, ${row.client.name.split(" ")[0]}! Aqui é da Tchê Piscinas.`,
                   `A mensalidade de ${formatMoney(charge.valor)}, com vencimento em ${formatDate(charge.vencimento)}, está em aberto.`,
@@ -626,6 +627,8 @@ function MonthlyDetails({
                               {send.legacy
                                 ? formatDate(send.day)
                                 : stamp.format(new Date(send.registrado_em))}
+                              {send.corrigido_em &&
+                                ` · Corrigido em ${stamp.format(new Date(send.corrigido_em))}`}
                               <span className="block text-xs text-muted">
                                 {send.legacy
                                   ? "Horário e usuário indisponíveis no registro antigo"
