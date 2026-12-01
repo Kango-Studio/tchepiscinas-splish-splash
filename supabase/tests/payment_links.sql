@@ -119,7 +119,8 @@ begin
   assert (select sent_date = hoje from public.sale_link_tasks where lead_id = lead and kind = 'produtos');
 
   -- Continua sendo possível registrar a baixa pela operação atual do Financeiro.
-  update public.cobrancas set status = 'pago', data_pagamento = hoje where id = mensalidade;
+  perform public.registrar_baixa_mensalidade(mensalidade, gen_random_uuid(), 'confirmar',
+    (select updated_at from public.cobrancas where id = mensalidade), hoje, 'pix');
   assert (select etapa_onboarding = 'ativo' from public.clients where id = cliente);
 
   perform set_config('request.jwt.claim.sub', nao_admin::text, true);

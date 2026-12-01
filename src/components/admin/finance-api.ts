@@ -3,7 +3,7 @@ import type { PostgrestError } from "@supabase/supabase-js";
 import { toast } from "@heroui/react";
 import { addMonths, format, parseISO } from "date-fns";
 import { getSupabase } from "@/lib/supabase/client";
-import type { Client, OnboardingStage } from "@/lib/visits/schema";
+import type { Client, OnboardingStage, PaymentMethod } from "@/lib/visits/schema";
 import type {
   Charge,
   ChargeFormValues,
@@ -110,6 +110,72 @@ export function useRegisterMonthlySend() {
     onSuccess: () => {
       refresh(qc);
       toast.success("Cobrança enviada registrada");
+    },
+  });
+}
+
+type ReceiptInput = {
+  charge: Charge;
+  operationId: string;
+  note: string;
+} & ({ action: "confirmar"; date: string; method: PaymentMethod } | { action: "corrigir" });
+
+export function useMonthlyReceipt() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (input: ReceiptInput) => {
+      const { error } = await getSupabase().rpc("registrar_baixa_mensalidade", {
+        p_cobranca_id: input.charge.id,
+        p_versao: input.charge.updated_at,
+        p_operacao_id: input.operationId,
+        p_acao: input.action,
+        p_data_pagamento: input.action === "confirmar" ? input.date : null,
+        p_forma_pagamento: input.action === "confirmar" ? input.method : null,
+        p_observacao: input.note,
+      });
+      if (error) throw error;
+    },
+    onError: () => {
+      void qc.invalidateQueries({ queryKey: FINANCE_KEYS.all });
+    },
+    onSuccess: async (_, { action }) => {
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: FINANCE_KEYS.all }),
+        qc.invalidateQueries({ queryKey: VISITS_KEYS.clients }),
+      ]);
+      toast.success(action === "confirmar" ? "Recebimento confirmado" : "Baixa corrigida");
+    },
+  });
+}
+
+type ReceiptEvent = {
+  id: string;
+  acao: "confirmar" | "corrigir";
+  registrado_em: string;
+  registrado_por: string;
+  data_pagamento: string;
+  valor: number;
+  forma_pagamento: PaymentMethod | null;
+  observacao: string | null;
+};
+
+export function useReceiptHistory(chargeId: string, enabled: boolean) {
+  return useQuery({
+    queryKey: [...FINANCE_KEYS.all, "receipt-history", chargeId],
+    enabled,
+    staleTime: STALE,
+    queryFn: async ({ signal }) => {
+      const { data, error } = await getSupabase()
+        .from("mensalidade_baixas")
+        .select(
+          "id,acao,registrado_em,registrado_por,data_pagamento,valor,forma_pagamento,observacao",
+        )
+        .eq("cobranca_id", chargeId)
+        .order("registrado_em", { ascending: false })
+        .order("id")
+        .abortSignal(signal);
+      if (error) throw error;
+      return data as ReceiptEvent[];
     },
   });
 }

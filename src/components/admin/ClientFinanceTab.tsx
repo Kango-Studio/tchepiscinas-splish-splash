@@ -61,6 +61,7 @@ import {
   describeFinanceError,
   useClientCharges,
   useClientKits,
+  useMonthlyReceipt,
   useRegisterKit,
   useSaveCharge,
   useSavePayment,
@@ -611,21 +612,23 @@ function ChargeItem({
             Marcar paga
           </Button>
         )}
-        <Tooltip delay={300} closeDelay={0}>
-          <Tooltip.Trigger>
-            <Button
-              isIconOnly
-              size="sm"
-              variant="ghost"
-              className="rounded-full text-muted hover:text-accent"
-              aria-label="Editar cobrança"
-              onPress={() => onOpen({ kind: "charge", charge: c })}
-            >
-              <Pencil className="size-4" />
-            </Button>
-          </Tooltip.Trigger>
-          <Tooltip.Content>Editar</Tooltip.Content>
-        </Tooltip>
+        {(c.tipo !== "mensalidade" || c.status !== "pago") && (
+          <Tooltip delay={300} closeDelay={0}>
+            <Tooltip.Trigger>
+              <Button
+                isIconOnly
+                size="sm"
+                variant="ghost"
+                className="rounded-full text-muted hover:text-accent"
+                aria-label="Editar cobrança"
+                onPress={() => onOpen({ kind: "charge", charge: c })}
+              >
+                <Pencil className="size-4" />
+              </Button>
+            </Tooltip.Trigger>
+            <Tooltip.Content>Editar</Tooltip.Content>
+          </Tooltip>
+        )}
         {isOpen && (
           <Tooltip delay={300} closeDelay={0}>
             <Tooltip.Trigger>
@@ -687,6 +690,7 @@ export function FinanceDialogs({
       <PayDialog
         charge={dialog?.kind === "pay" ? dialog.charge : null}
         method={client.forma_pagamento}
+        clientName={client.name}
         onClose={onClose}
       />
       <CancelDialog charge={dialog?.kind === "cancel" ? dialog.charge : null} onClose={onClose} />
@@ -1211,6 +1215,7 @@ function ChargeForm({
   });
 
   const status = watch("status");
+  const type = watch("tipo");
   const isKit = charge?.tipo === "kit";
 
   const onSubmit = async (values: ChargeFormValues) => {
@@ -1271,6 +1276,8 @@ function ChargeForm({
                     onChange={(v) => {
                       if (!v) return;
                       field.onChange(v);
+                      if (v === "mensalidade" && getValues("status") === "pago")
+                        setValue("status", "pendente");
                       if (v === "mensalidade" && !getValues("valor") && price)
                         setValue("valor", price);
                     }}
@@ -1328,7 +1335,10 @@ function ChargeForm({
                     if (v === "pago" && !getValues("data_pagamento"))
                       setValue("data_pagamento", today);
                   }}
-                  options={EDITABLE_STATUSES.map((s) => ({
+                  options={EDITABLE_STATUSES.filter(
+                    (s) =>
+                      s !== "pago" || (type !== "mensalidade" && charge?.tipo !== "mensalidade"),
+                  ).map((s) => ({
                     id: s,
                     label: CHARGE_STATUS_LABELS[s],
                   }))}
@@ -1424,57 +1434,98 @@ function ChargeForm({
 
 export function PayDialog({
   charge,
+  clientName,
   method,
   onClose,
 }: {
   charge: Charge | null;
+  clientName?: string;
   method?: PaymentMethod | null;
   onClose: () => void;
 }) {
   return charge ? (
-    <PayForm key={charge.id} charge={charge} method={method} onClose={onClose} />
+    <PayForm
+      key={charge.id}
+      charges={[charge]}
+      clientName={clientName}
+      method={method}
+      onClose={onClose}
+    />
   ) : null;
 }
 
-function PayForm({
-  charge,
+export function PayForm({
+  charges,
+  clientName,
+  correction = false,
   method,
   onClose,
 }: {
-  charge: Charge;
+  charges: [Charge, ...Charge[]];
+  clientName?: string;
+  correction?: boolean;
   method?: PaymentMethod | null;
   onClose: () => void;
 }) {
   const update = useUpdateChargeStatus();
+  const receipt = useMonthlyReceipt();
+  const [charge, setCharge] = useState(charges[0]);
+  const monthly = charge.tipo === "mensalidade";
+  const title = correction
+    ? "Corrigir baixa"
+    : monthly
+      ? "Confirmar recebimento"
+      : "Marcar como paga";
+  const pending = update.isPending || receipt.isPending;
   const today = financeDate(new Date());
   const [date, setDate] = useState(today);
   const [amount, setAmount] = useState(charge.valor.toFixed(2));
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod | "">(method ?? "");
   const [error, setError] = useState<string | null>(null);
+  const [note, setNote] = useState("");
+  const operation = useRef<string | undefined>(undefined);
   const saving = useRef(false);
 
   const onConfirm = async () => {
     if (saving.current) return;
-    if (!date || date > today) {
+    if (correction && !note.trim()) {
+      setError("Informe o motivo da correção.");
+      return;
+    }
+    if (!correction && (!date || date > today)) {
       setError("Informe uma data até hoje.");
       return;
     }
-    if (!amount || Number(amount) !== charge.valor) {
+    if (!monthly && (!amount || Number(amount) !== charge.valor)) {
       setError("Informe o valor integral deste lançamento.");
       return;
     }
-    if (!paymentMethod) {
+    if (!correction && !paymentMethod) {
       setError("Selecione a forma de pagamento.");
       return;
     }
     saving.current = true;
     setError(null);
     try {
-      await update.mutateAsync({
-        charge,
-        patch: { status: "pago", data_pagamento: date, forma_pagamento_baixa: paymentMethod },
-        message: "Cobrança marcada como paga",
-      });
+      if (monthly) {
+        operation.current ??= crypto.randomUUID();
+        const input = { charge, operationId: operation.current, note };
+        await receipt.mutateAsync(
+          correction
+            ? { ...input, action: "corrigir" }
+            : { ...input, action: "confirmar", date, method: paymentMethod as PaymentMethod },
+        );
+      } else {
+        await update.mutateAsync({
+          charge,
+          patch: {
+            status: "pago",
+            data_pagamento: date,
+            forma_pagamento_baixa: paymentMethod as PaymentMethod,
+          },
+          message: "Cobrança marcada como paga",
+        });
+      }
       onClose();
     } catch (e) {
       setError(describeFinanceError(e));
@@ -1491,57 +1542,109 @@ function PayForm({
       }}
     >
       <AlertDialog.Container>
-        <AlertDialog.Dialog className="sm:max-w-100">
+        <AlertDialog.Dialog className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-100">
           <AlertDialog.Header>
-            <AlertDialog.Icon status="success" />
-            <AlertDialog.Heading>Marcar como paga</AlertDialog.Heading>
+            <AlertDialog.Icon status={correction ? "warning" : "success"} />
+            <AlertDialog.Heading>{title}</AlertDialog.Heading>
           </AlertDialog.Header>
           <AlertDialog.Body className="flex flex-col gap-3">
-            {charge && (
-              <p className="text-sm">
-                {chargeTitle(charge)} de {formatMoney(charge.valor)}, vencimento{" "}
-                {formatDate(charge.vencimento)}.
-              </p>
+            {clientName && <p className="font-semibold">{clientName}</p>}
+            {monthly && <p className="text-sm">Competência {formatMonth(charge.vencimento)}</p>}
+            {charges.length > 1 && (
+              <label className="grid gap-1 text-sm">
+                Lançamento
+                <select
+                  className="w-full rounded-lg border border-separator bg-surface p-2"
+                  value={charge.id}
+                  disabled={pending}
+                  onChange={(event) => {
+                    const selected = charges.find((item) => item.id === event.target.value);
+                    if (!selected) return;
+                    setCharge(selected);
+                    setError(null);
+                    operation.current = undefined;
+                  }}
+                >
+                  {charges.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {formatMoney(item.valor)} · vencimento {formatDate(item.vencimento)}
+                    </option>
+                  ))}
+                </select>
+              </label>
             )}
-            <DateInput label="Pago em" isRequired max={today} value={date} onChange={setDate} />
-            <label className="grid gap-1 text-sm">
-              Valor pago (R$)
-              <input
-                className="rounded-lg border border-separator p-2"
-                type="number"
-                min="0.01"
-                step="0.01"
-                value={amount}
-                onChange={(event) => setAmount(event.target.value)}
-              />
-            </label>
-            <label className="grid gap-1 text-sm">
-              Forma de pagamento
-              <select
-                className="rounded-lg border border-separator bg-surface p-2"
-                value={paymentMethod}
-                onChange={(event) => setPaymentMethod(event.target.value as PaymentMethod | "")}
-              >
-                <option value="">Selecione</option>
-                {PAYMENT_METHODS.map((value) => (
-                  <option key={value} value={value}>
-                    {PAYMENT_METHOD_LABELS[value]}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <p className="text-sm">
+              {chargeTitle(charge)} de {formatMoney(charge.valor)}, vencimento{" "}
+              {formatDate(charge.vencimento)}.
+            </p>
+            {correction ? (
+              <p className="text-sm">
+                Pago em {formatDate(charge.data_pagamento)}. A correção reabre o saldo desta
+                mensalidade.
+              </p>
+            ) : (
+              <>
+                <DateInput
+                  label="Data efetiva do pagamento"
+                  isRequired
+                  max={today}
+                  value={date}
+                  onChange={setDate}
+                />
+                {!monthly && (
+                  <label className="grid gap-1 text-sm">
+                    Valor pago (R$)
+                    <input
+                      className="rounded-lg border border-separator p-2"
+                      type="number"
+                      min="0.01"
+                      step="0.01"
+                      value={amount}
+                      onChange={(event) => setAmount(event.target.value)}
+                    />
+                  </label>
+                )}
+                <label className="grid gap-1 text-sm">
+                  Forma de pagamento
+                  <select
+                    className="rounded-lg border border-separator bg-surface p-2"
+                    value={paymentMethod}
+                    onChange={(event) => setPaymentMethod(event.target.value as PaymentMethod | "")}
+                  >
+                    <option value="">Selecione</option>
+                    {PAYMENT_METHODS.map((value) => (
+                      <option key={value} value={value}>
+                        {PAYMENT_METHOD_LABELS[value]}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </>
+            )}
+            {monthly && (
+              <label className="grid gap-1 text-sm">
+                {correction ? "Motivo da correção" : "Observação (opcional)"}
+                <textarea
+                  className="w-full rounded-lg border border-separator bg-surface p-2"
+                  rows={2}
+                  maxLength={2000}
+                  value={note}
+                  onChange={(event) => setNote(event.target.value)}
+                />
+              </label>
+            )}
             {error && (
               <StatusAlert status="danger" title="Não foi possível salvar" description={error} />
             )}
           </AlertDialog.Body>
           <AlertDialog.Footer>
-            <Button slot="close" variant="tertiary" isDisabled={update.isPending}>
+            <Button slot="close" variant="tertiary" isDisabled={pending}>
               Voltar
             </Button>
-            <Button onPress={onConfirm} isPending={update.isPending}>
+            <Button onPress={onConfirm} isPending={pending}>
               {({ isPending }) => (
                 <PendingLabel isPending={isPending} icon={<Check className="size-4" />}>
-                  Marcar paga
+                  {monthly ? title : "Marcar paga"}
                 </PendingLabel>
               )}
             </Button>

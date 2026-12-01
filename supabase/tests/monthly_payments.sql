@@ -17,7 +17,10 @@ declare
   mes_atual date := date_trunc('month', hoje::timestamp)::date;
   mes_anterior date := (mes_atual - interval '1 month')::date;
   inicio date := (mes_atual - interval '2 months')::date;
-  linhas integer;
+  versao timestamptz;
+  baixa uuid := gen_random_uuid();
+  correcao uuid := gen_random_uuid();
+  bloqueou boolean := false;
   rejeitou boolean := false;
 begin
   select id into strict plano from public.plans where name = 'Recorrente';
@@ -45,14 +48,27 @@ begin
     and vencimento >= inicio and vencimento < mes_anterior);
   assert (select valor = 180 from public.cobrancas where cliente_id = cliente and vencimento = mes_atual + 9);
 
-  update public.cobrancas set status = 'pago', data_pagamento = hoje, forma_pagamento_baixa = 'pix'
-    where id = mensalidade and status in ('pendente', 'link_enviado', 'atrasado') and valor = 110;
-  get diagnostics linhas = row_count;
-  assert linhas = 1;
-  update public.cobrancas set status = 'pago', data_pagamento = hoje, forma_pagamento_baixa = 'boleto'
-    where id = mensalidade and status in ('pendente', 'link_enviado', 'atrasado') and valor = 110;
-  get diagnostics linhas = row_count;
-  assert linhas = 0;
+  select updated_at into versao from public.cobrancas where id = mensalidade;
+  begin
+    update public.cobrancas set status = 'pago', data_pagamento = hoje where id = mensalidade;
+  exception when raise_exception then bloqueou := true;
+  end;
+  assert bloqueou;
+  bloqueou := false;
+  begin
+    perform public.registrar_baixa_mensalidade(mensalidade, baixa, 'confirmar', versao,
+      hoje + 1, 'pix', 'Extrato conferido');
+  exception when raise_exception then bloqueou := true;
+  end;
+  assert bloqueou;
+  assert not exists (select 1 from public.mensalidade_baixas where cobranca_id = mensalidade);
+  assert (select status = 'pendente' and data_pagamento is null from public.cobrancas where id = mensalidade);
+  perform public.registrar_baixa_mensalidade(mensalidade, baixa, 'confirmar', versao,
+    hoje, 'pix', 'Extrato conferido');
+  perform public.registrar_baixa_mensalidade(mensalidade, baixa, 'confirmar', versao,
+    hoje, 'pix', 'Extrato conferido');
+  assert (select count(*) = 1 from public.mensalidade_baixas where cobranca_id = mensalidade
+    and registrado_por = auth.uid() and registrado_em is not null and observacao = 'Extrato conferido');
   assert (select status = 'pago' and data_pagamento = hoje and forma_pagamento_baixa = 'pix'
     and vencimento = mes_anterior + 9 and valor = 110 from public.cobrancas_situacao
     where id = mensalidade);
@@ -69,6 +85,32 @@ begin
   assert rejeitou;
   assert (select count(*) = 2 from public.mensalidade_historico_envios where cobranca_id = mensalidade);
   assert not exists (select 1 from public.mensalidade_historico_envios where cobranca_id = outra);
+
+  select updated_at into versao from public.cobrancas where id = mensalidade;
+  perform public.registrar_baixa_mensalidade(mensalidade, correcao, 'corrigir', versao,
+    p_observacao => 'Transferência de outro cliente');
+  perform public.registrar_baixa_mensalidade(mensalidade, correcao, 'corrigir', versao,
+    p_observacao => 'Transferência de outro cliente');
+  assert (select status = 'pendente' and situacao = 'atrasado' and data_pagamento is null
+    and forma_pagamento_baixa is null from public.cobrancas_situacao where id = mensalidade);
+  assert (select count(*) = 2 from public.mensalidade_baixas where cobranca_id = mensalidade);
+  assert (select acao = 'corrigir' and data_pagamento = hoje and forma_pagamento = 'pix'
+    and valor = 110 from public.mensalidade_baixas where id = correcao);
+  assert (select count(*) = 2 from public.mensalidade_historico_envios where cobranca_id = mensalidade);
+end;
+$$;
+select set_config('request.jwt.claim.sub', '22222222-2222-4222-8222-222222222222', true);
+do $$
+declare
+  bloqueou boolean := false;
+begin
+  assert not exists (select 1 from public.mensalidade_baixas);
+  begin
+    perform public.registrar_baixa_mensalidade(gen_random_uuid(), gen_random_uuid(),
+      'corrigir', now(), p_observacao => 'Correção sem autorização');
+  exception when insufficient_privilege then bloqueou := true;
+  end;
+  assert bloqueou;
 end;
 $$;
 rollback;

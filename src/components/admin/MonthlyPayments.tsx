@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { Button, Card, Modal } from "@heroui/react";
 import { getDaysInMonth } from "date-fns";
 import { PAYMENT_METHODS, formatMoney } from "@/lib/visits/schema";
@@ -11,14 +11,19 @@ import {
 } from "@/lib/finance/monthly-payments";
 import { whatsappChatLink } from "@/lib/leads/phone";
 import { ClientDetailModal } from "./ClientDetailModal";
-import { FinanceDialogs, PayDialog } from "./ClientFinanceTab";
-import { describeFinanceError, useMonthlyPayments, useRegisterMonthlySend } from "./finance-api";
+import { FinanceDialogs, PayForm } from "./ClientFinanceTab";
+import {
+  describeFinanceError,
+  useMonthlyPayments,
+  useReceiptHistory,
+  useRegisterMonthlySend,
+} from "./finance-api";
 import { formatDate } from "./ui";
 import { useClientRows } from "./visits-ui";
 
 const STATUS = {
   open: ["A cobrar", "bg-amber-100 text-amber-900"],
-  charged: ["Cobrado", "bg-sky-100 text-sky-800"],
+  charged: ["Cobrado", "bg-yellow-100 text-yellow-900"],
   paid: ["Pago", "bg-emerald-100 text-emerald-800"],
   overdue: ["Vencido", "bg-red-100 text-red-800"],
   missing: ["Sem mensalidade lançada", "bg-orange-100 text-orange-900"],
@@ -79,6 +84,12 @@ export function MonthlyPayments() {
   const [profile, setProfile] = useState<{ id: string; tab: "geral" | "financeiro" }>();
   const [detail, setDetail] = useState<string>();
   const [regularize, setRegularize] = useState<string>();
+  const [receipt, setReceipt] = useState<{
+    charges: [Charge, ...Charge[]];
+    name: string;
+    method: DetailRow["client"]["forma_pagamento"];
+    correction: boolean;
+  }>();
   const data = useClientRows();
   const query = useMonthlyPayments(month);
   const error = data.error ?? query.error;
@@ -140,6 +151,20 @@ export function MonthlyPayments() {
     getDaysInMonth(new Date(`${month}-01T12:00:00`)),
   );
   const openClient = (id: string, tab: "geral" | "financeiro") => setProfile({ id, tab });
+  const openReceipt = (row: DetailRow, correction: boolean, chargeId?: string) => {
+    const [first, ...rest] = row.fees.filter(
+      (charge) =>
+        (!chargeId || charge.id === chargeId) &&
+        (correction ? charge.status === "pago" : isOpenCharge(charge)),
+    );
+    if (first)
+      setReceipt({
+        charges: [first, ...rest],
+        name: row.client.name,
+        method: row.client.forma_pagamento,
+        correction,
+      });
+  };
   const [year, monthNumber] = month.split("-");
   const selectOptions = (options: { value: string; label: string }[]) =>
     options.map(({ value, label }) => (
@@ -147,6 +172,15 @@ export function MonthlyPayments() {
         {label}
       </option>
     ));
+  const receiptDialog = receipt && (
+    <PayForm
+      charges={receipt.charges}
+      clientName={receipt.name}
+      method={receipt.method}
+      correction={receipt.correction}
+      onClose={() => setReceipt(undefined)}
+    />
+  );
 
   return (
     <section className="flex min-w-0 flex-col gap-4 pt-3" aria-label="Controle de pagamentos">
@@ -310,7 +344,10 @@ export function MonthlyPayments() {
                       .sort()
                       .at(-1);
                     return (
-                      <tr key={client.id} className="align-top [&>td]:px-3 [&>td]:py-3">
+                      <tr
+                        key={client.id}
+                        className="bg-white align-top transition-colors even:bg-pool-mist/30 hover:bg-pool-mist/55 [&>td]:px-3 [&>td]:py-3"
+                      >
                         <td>
                           <button
                             type="button"
@@ -356,7 +393,8 @@ export function MonthlyPayments() {
                           </span>
                           {lastPayment && (
                             <span className="block whitespace-nowrap text-xs text-muted">
-                              Pago em {formatDate(lastPayment)}
+                              {row.balance > 0 ? "Última baixa em" : "Pago em"}{" "}
+                              {formatDate(lastPayment)}
                             </span>
                           )}
                         </td>
@@ -370,6 +408,20 @@ export function MonthlyPayments() {
                         <td className="tabular-nums">{row.history.length}</td>
                         <td>
                           <div className="flex min-w-32 flex-col items-start gap-2">
+                            {row.balance > 0 && (
+                              <Button size="sm" onPress={() => openReceipt(row, false)}>
+                                Confirmar recebimento
+                              </Button>
+                            )}
+                            {row.received > 0 && (
+                              <button
+                                type="button"
+                                className={LINK}
+                                onClick={() => openReceipt(row, true)}
+                              >
+                                Corrigir baixa
+                              </button>
+                            )}
                             <button
                               type="button"
                               className={LINK}
@@ -420,8 +472,11 @@ export function MonthlyPayments() {
           key={selected.client.id}
           row={selected}
           onClose={() => setDetail(undefined)}
+          onReceipt={(chargeId, correction) => openReceipt(selected, correction, chargeId)}
+          receiptDialog={receiptDialog}
         />
       )}
+      {!selected && receiptDialog}
       {toRegularize && (
         <FinanceDialogs
           client={toRegularize.client}
@@ -442,8 +497,17 @@ type DetailRow = ReturnType<typeof summarizeMonthlyClient> & {
   charges: Charge[];
 };
 
-function MonthlyDetails({ row, onClose }: { row: DetailRow; onClose: () => void }) {
-  const [payId, setPayId] = useState<string>();
+function MonthlyDetails({
+  row,
+  onClose,
+  onReceipt,
+  receiptDialog,
+}: {
+  row: DetailRow;
+  onClose: () => void;
+  onReceipt: (chargeId: string, correction: boolean) => void;
+  receiptDialog: ReactNode;
+}) {
   const [confirmation, setConfirmation] = useState<{
     chargeId: string;
     operationId: string;
@@ -534,11 +598,21 @@ function MonthlyDetails({ row, onClose }: { row: DetailRow; onClose: () => void 
                         >
                           Registrar cobrança enviada
                         </Button>
-                        <Button size="sm" onPress={() => setPayId(charge.id)}>
-                          Registrar pagamento
+                        <Button size="sm" onPress={() => onReceipt(charge.id, false)}>
+                          Confirmar recebimento
                         </Button>
                       </div>
                     )}
+                    {charge.status === "pago" && (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onPress={() => onReceipt(charge.id, true)}
+                      >
+                        Corrigir baixa
+                      </Button>
+                    )}
+                    <ReceiptHistory chargeId={charge.id} />
                     <details className="text-sm">
                       <summary className="cursor-pointer">
                         Histórico de cobranças ({history.length})
@@ -568,11 +642,7 @@ function MonthlyDetails({ row, onClose }: { row: DetailRow; onClose: () => void 
               })}
             </ul>
           </Modal.Body>
-          <PayDialog
-            charge={row.charges.find((charge) => charge.id === payId) ?? null}
-            method={row.client.forma_pagamento}
-            onClose={() => setPayId(undefined)}
-          />
+          {receiptDialog}
           {confirmation && (
             <Modal.Backdrop
               isOpen
@@ -616,5 +686,45 @@ function MonthlyDetails({ row, onClose }: { row: DetailRow; onClose: () => void 
         </Modal.Dialog>
       </Modal.Container>
     </Modal.Backdrop>
+  );
+}
+
+function ReceiptHistory({ chargeId }: { chargeId: string }) {
+  const [opened, setOpened] = useState(false);
+  const history = useReceiptHistory(chargeId, opened);
+  return (
+    <details className="text-sm" onToggle={(event) => setOpened(event.currentTarget.open)}>
+      <summary className="cursor-pointer">Histórico de recebimentos</summary>
+      {history.isError ? (
+        <p className="mt-2 text-danger">
+          {describeFinanceError(history.error)}{" "}
+          <button type="button" className={LINK} onClick={() => void history.refetch()}>
+            Tentar novamente
+          </button>
+        </p>
+      ) : history.isPending ? (
+        <p className="mt-2 text-muted">Carregando histórico…</p>
+      ) : history.data.length === 0 ? (
+        <p className="mt-2 text-muted">Nenhuma confirmação ou correção registrada no histórico.</p>
+      ) : (
+        <ul className="mt-2 space-y-2">
+          {history.data.map((event) => (
+            <li key={event.id} className="break-words">
+              {event.acao === "confirmar" ? "Recebimento confirmado" : "Baixa corrigida"} ·{" "}
+              {stamp.format(new Date(event.registrado_em))}
+              <span className="block">
+                Pagamento de {formatMoney(Number(event.valor))} em{" "}
+                {formatDate(event.data_pagamento)}
+                {event.forma_pagamento && ` · ${PAYMENT_METHOD_LABELS[event.forma_pagamento]}`}
+              </span>
+              <span className="block break-all text-xs text-muted">
+                Usuário {event.registrado_por}
+              </span>
+              {event.observacao && <p className="whitespace-pre-wrap">{event.observacao}</p>}
+            </li>
+          ))}
+        </ul>
+      )}
+    </details>
   );
 }
